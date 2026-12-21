@@ -17,7 +17,6 @@ extern "C" {
 #define MAX_QUEUE_SIZE (15 * 1024 * 1024)
 #define MIN_FRAMES 25
 
-static int infinite_buffer = -1;
 
 VideoState* VideoCtl::stream_open(const char *filename)
 {
@@ -61,13 +60,8 @@ VideoState* VideoCtl::stream_open(const char *filename)
     init_clock(&is->audclk, &is->audioq.serial);
     init_clock(&is->extclk, &is->extclk.serial);
     is->audio_clock_serial = -1;
-    //音量
-    if (startup_volume < 0)
-        av_log(NULL, AV_LOG_WARNING, "-volume=%d < 0, setting to 0\n", startup_volume);
-    if (startup_volume > 100)
-        av_log(NULL, AV_LOG_WARNING, "-volume=%d > 100, setting to 100\n", startup_volume);
-    startup_volume = av_clip(startup_volume, 0, 100);
-    startup_volume = av_clip(SDL_MIX_MAXVOLUME * startup_volume / 100, 0, SDL_MIX_MAXVOLUME);
+    //音量（startup_volume 统一以 SDL 音量范围 0~SDL_MIX_MAXVOLUME 保存）
+    startup_volume = av_clip(startup_volume, 0, SDL_MIX_MAXVOLUME);
     is->audio_volume = startup_volume;
 
     emit SigVideoVolume(startup_volume * 1.0 / SDL_MIX_MAXVOLUME);
@@ -173,6 +167,8 @@ void VideoCtl::stream_close(VideoState *is)
     sws_freeContext(is->sub_convert_ctx);
     av_free(is->filename);
 
+    if (is->vis_texture)
+        SDL_DestroyTexture(is->vis_texture);
     if (is->vid_texture)
         SDL_DestroyTexture(is->vid_texture);
     if (is->sub_texture)
@@ -503,7 +499,10 @@ void VideoCtl::ReadThread(VideoState *is)
 
     err = avformat_open_input(&ic, is->filename, nullptr, nullptr);
     if (err < 0) {
-        //print_error(is->filename, err);
+        char errbuf[AV_ERROR_MAX_STRING_SIZE] = { 0 };
+        av_strerror(err, errbuf, sizeof(errbuf));
+        av_log(NULL, AV_LOG_ERROR, "%s: could not open input: %s\n", is->filename, errbuf);
+        emit SigPlayMsg(QStringLiteral("无法打开媒体文件：%1").arg(QString::fromUtf8(errbuf)));
         ret = -1;
         goto fail;
     }
@@ -521,8 +520,11 @@ void VideoCtl::ReadThread(VideoState *is)
 //     av_freep(&opts);
 
     if (err < 0) {
+        char errbuf[AV_ERROR_MAX_STRING_SIZE] = { 0 };
+        av_strerror(err, errbuf, sizeof(errbuf));
         av_log(NULL, AV_LOG_WARNING,
-            "%s: could not find codec parameters\n", is->filename);
+            "%s: could not find codec parameters: %s\n", is->filename, errbuf);
+        emit SigPlayMsg(QStringLiteral("无法解析媒体流信息：%1").arg(QString::fromUtf8(errbuf)));
         ret = -1;
         goto fail;
     }
@@ -592,6 +594,7 @@ void VideoCtl::ReadThread(VideoState *is)
     if (is->video_stream < 0 && is->audio_stream < 0) {
         av_log(NULL, AV_LOG_FATAL, "Failed to open file '%s' or configure filtergraph\n",
             is->filename);
+        emit SigPlayMsg(QStringLiteral("媒体文件中没有可播放的音频或视频流"));
         ret = -1;
         goto fail;
     }
@@ -601,8 +604,8 @@ void VideoCtl::ReadThread(VideoState *is)
     is->streams_ready = true;
     emit SigVideoTotalSeconds(durationSeconds);
 
-    if (infinite_buffer < 0 && is->realtime)
-        infinite_buffer = 1;
+    if (is->infinite_buffer < 0 && is->realtime)
+        is->infinite_buffer = 1;
 
     //读取视频数据
     for (;;) {
@@ -659,7 +662,7 @@ void VideoCtl::ReadThread(VideoState *is)
         }
 
         /* if the queue are full, no need to read more */
-        if (infinite_buffer < 1 &&
+        if (is->infinite_buffer < 1 &&
             (is->audioq.size + is->videoq.size + is->subtitleq.size > MAX_QUEUE_SIZE
                 || (stream_has_enough_packets(is->audio_st, is->audio_stream, &is->audioq) &&
                     stream_has_enough_packets(is->video_st, is->video_stream, &is->videoq) &&

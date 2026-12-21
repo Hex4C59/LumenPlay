@@ -23,7 +23,6 @@ extern "C" {
 /* maximum audio speed change to get correct sync */
 #define SAMPLE_CORRECTION_PERCENT_MAX 10
 
-static int64_t audio_callback_time;
 
 int VideoCtl::audio_thread(void *arg)
 {
@@ -148,7 +147,7 @@ int VideoCtl::audio_decode_frame(VideoState *is)
     do {
 #if defined(_WIN32)
         while (frame_queue_nb_remaining(&is->sampq) == 0) {
-            if ((av_gettime_relative() - audio_callback_time) > 1000000LL * is->audio_hw_buf_size / is->audio_tgt.bytes_per_sec / 2)
+            if ((av_gettime_relative() - is->audio_callback_time) > 1000000LL * is->audio_hw_buf_size / is->audio_tgt.bytes_per_sec / 2)
                 return -1;
             av_usleep(1000);
         }
@@ -252,7 +251,7 @@ static void sdl_audio_callback(void *opaque, Uint8 *stream, int len)
 
     VideoCtl *pVideoCtl = VideoCtl::GetInstance();
 
-    audio_callback_time = av_gettime_relative();
+    is->audio_callback_time = av_gettime_relative();
 
     while (len > 0) {
         if (is->audio_buf_index >= is->audio_buf_size) {
@@ -284,7 +283,7 @@ static void sdl_audio_callback(void *opaque, Uint8 *stream, int len)
     is->audio_write_buf_size = is->audio_buf_size - is->audio_buf_index;
     /* Let's assume the audio driver that is used by SDL has two periods. */
     if (!std::isnan(is->audio_clock)) {
-        pVideoCtl->set_clock_at(&is->audclk, is->audio_clock - (double)(2 * is->audio_hw_buf_size + is->audio_write_buf_size) / is->audio_tgt.bytes_per_sec, is->audio_clock_serial, audio_callback_time / 1000000.0);
+        pVideoCtl->set_clock_at(&is->audclk, is->audio_clock - (double)(2 * is->audio_hw_buf_size + is->audio_write_buf_size) / is->audio_tgt.bytes_per_sec, is->audio_clock_serial, is->audio_callback_time / 1000000.0);
         pVideoCtl->sync_clock_to_slave(&is->extclk, &is->audclk);
     }
 }
@@ -323,8 +322,18 @@ int VideoCtl::audio_open(void* opaque, AVChannelLayout* wanted_channel_layout, i
     wanted_spec.callback = sdl_audio_callback;
     wanted_spec.userdata = opaque;
 #if defined(_WIN32)
-    // 初始化 COM
-    CoInitialize(NULL);
+    // 初始化 COM，并确保在当前线程退出 audio_open 时配对释放
+    struct ComScopeGuard {
+        bool initialized = false;
+        ComScopeGuard() {
+            HRESULT hr = CoInitialize(NULL);
+            initialized = (hr == S_OK || hr == S_FALSE);
+        }
+        ~ComScopeGuard() {
+            if (initialized)
+                CoUninitialize();
+        }
+    } com_guard;
 #endif
     while (!(audio_dev = SDL_OpenAudioDevice(NULL, 0, &wanted_spec, &spec, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE))) {
         av_log(NULL, AV_LOG_WARNING, "SDL_OpenAudio (%d channels, %d Hz): %s\n",
@@ -341,9 +350,16 @@ int VideoCtl::audio_open(void* opaque, AVChannelLayout* wanted_channel_layout, i
         }
         av_channel_layout_default(wanted_channel_layout, wanted_spec.channels);
     }
+    auto close_audio_device = [&]() {
+        if (audio_dev) {
+            SDL_CloseAudioDevice(audio_dev);
+            audio_dev = 0;
+        }
+    };
     if (spec.format != AUDIO_S16SYS) {
         av_log(NULL, AV_LOG_ERROR,
             "SDL advised audio format %d is not supported!\n", spec.format);
+        close_audio_device();
         return -1;
     }
     if (spec.channels != wanted_spec.channels) {
@@ -352,18 +368,22 @@ int VideoCtl::audio_open(void* opaque, AVChannelLayout* wanted_channel_layout, i
         if (wanted_channel_layout->order != AV_CHANNEL_ORDER_NATIVE) {
             av_log(NULL, AV_LOG_ERROR,
                 "SDL advised channel count %d is not supported!\n", spec.channels);
+            close_audio_device();
             return -1;
         }
     }
 
     audio_hw_params->fmt = AV_SAMPLE_FMT_S16;
     audio_hw_params->freq = spec.freq;
-    if (av_channel_layout_copy(&audio_hw_params->ch_layout, wanted_channel_layout) < 0)
+    if (av_channel_layout_copy(&audio_hw_params->ch_layout, wanted_channel_layout) < 0) {
+        close_audio_device();
         return -1;
+    }
     audio_hw_params->frame_size = av_samples_get_buffer_size(NULL, audio_hw_params->ch_layout.nb_channels, 1, audio_hw_params->fmt, 1);
     audio_hw_params->bytes_per_sec = av_samples_get_buffer_size(NULL, audio_hw_params->ch_layout.nb_channels, audio_hw_params->freq, audio_hw_params->fmt, 1);
     if (audio_hw_params->bytes_per_sec <= 0 || audio_hw_params->frame_size <= 0) {
         av_log(NULL, AV_LOG_ERROR, "av_samples_get_buffer_size failed\n");
+        close_audio_device();
         return -1;
     }
     return spec.size;

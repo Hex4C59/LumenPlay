@@ -45,6 +45,7 @@ class VideoCtl : public QObject
 
 public:
     static VideoCtl* GetInstance();
+    static void Shutdown();
     ~VideoCtl();
 	/**
 	* @brief	开始播放

@@ -158,5 +158,8 @@ typedef struct VideoState {
 
     int last_video_stream, last_audio_stream, last_subtitle_stream;
 
+    int infinite_buffer = -1;
+    int64_t audio_callback_time = 0;
+
     SDL_cond *continue_read_thread;
 } VideoState;

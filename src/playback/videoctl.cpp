@@ -37,7 +37,7 @@ m_bPlayLoop(false),
 m_CurStream(nullptr),
 screen_width(0),
 screen_height(0),
-startup_volume(30),
+startup_volume(av_clip(SDL_MIX_MAXVOLUME * 30 / 100, 0, SDL_MIX_MAXVOLUME)),
 renderer(nullptr),
 window(nullptr),
 m_nFrameW(0),
@@ -80,12 +80,24 @@ VideoCtl *VideoCtl::GetInstance()
     return m_pInstance;
 }
 
+void VideoCtl::Shutdown()
+{
+    if (!m_pInstance)
+        return;
+    m_pInstance->m_bPlayLoop = false;
+    if (m_pInstance->m_tPlayLoopThread.joinable())
+        m_pInstance->m_tPlayLoopThread.join();
+}
+
 VideoCtl::~VideoCtl()
 {
+    m_bPlayLoop = false;
+    if (m_tPlayLoopThread.joinable())
+        m_tPlayLoopThread.join();
+
     avformat_network_deinit();
 
     SDL_Quit();
-
 }
 
 bool VideoCtl::StartPlay(QString strFileName, WId widPlayWid)
@@ -109,7 +121,10 @@ bool VideoCtl::StartPlay(QString strFileName, WId widPlayWid)
         return false;
     }
 
-    m_CurStream = is;
+    {
+        QMutexLocker lock(&m_streamMutex);
+        m_CurStream = is;
+    }
     m_tPlayLoopThread = std::thread(&VideoCtl::LoopThread, this, is);
     return true;
 }
@@ -293,7 +308,7 @@ void VideoCtl::OnPlaySeek(double dPercent)
 void VideoCtl::OnPlayVolume(double dPercent)
 {
     QMutexLocker lock(&m_streamMutex);
-    startup_volume = dPercent * SDL_MIX_MAXVOLUME;
+    startup_volume = av_clip(static_cast<int>(std::lround(dPercent * SDL_MIX_MAXVOLUME)), 0, SDL_MIX_MAXVOLUME);
     if (m_CurStream == nullptr)
     {
         return;
@@ -345,6 +360,7 @@ void VideoCtl::UpdateVolume(int sign, double step)
     double volume_level = m_CurStream->audio_volume ? (20 * log(m_CurStream->audio_volume / (double)SDL_MIX_MAXVOLUME) / log(10)) : -1000.0;
     int new_volume = lrint(SDL_MIX_MAXVOLUME * pow(10.0, (volume_level + sign * step) / 20.0));
     m_CurStream->audio_volume = av_clip(m_CurStream->audio_volume == new_volume ? (m_CurStream->audio_volume + sign) : new_volume, 0, SDL_MIX_MAXVOLUME);
+    startup_volume = m_CurStream->audio_volume;
 
     emit SigVideoVolume(m_CurStream->audio_volume * 1.0 / SDL_MIX_MAXVOLUME);
 }

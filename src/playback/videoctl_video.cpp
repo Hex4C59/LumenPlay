@@ -349,11 +349,17 @@ int VideoCtl::realloc_texture(SDL_Texture **texture, Uint32 new_format, int new_
         SDL_DestroyTexture(*texture);
         if (!(*texture = SDL_CreateTexture(renderer, new_format, SDL_TEXTUREACCESS_STREAMING, new_width, new_height)))
             return -1;
-        if (SDL_SetTextureBlendMode(*texture, blendmode) < 0)
+        if (SDL_SetTextureBlendMode(*texture, blendmode) < 0) {
+            SDL_DestroyTexture(*texture);
+            *texture = nullptr;
             return -1;
+        }
         if (init_texture) {
-            if (SDL_LockTexture(*texture, NULL, &pixels, &pitch) < 0)
+            if (SDL_LockTexture(*texture, NULL, &pixels, &pitch) < 0) {
+                SDL_DestroyTexture(*texture);
+                *texture = nullptr;
                 return -1;
+            }
             memset(pixels, 0, pitch * new_height);
             SDL_UnlockTexture(*texture);
         }
