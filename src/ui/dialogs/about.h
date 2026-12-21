@@ -23,6 +23,6 @@ protected:
 private:
     Ui::About *ui;
 
-    bool m_bMoveDrag;//移动窗口标志
+    bool m_bMoveDrag = false;//移动窗口标志
     QPoint m_DragPosition;
 };

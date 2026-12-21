@@ -59,6 +59,6 @@ void MediaList::AddFile()
 
 void MediaList::RemoveFile()
 {
-    takeItem(currentRow());
+    delete takeItem(currentRow());
 }
 

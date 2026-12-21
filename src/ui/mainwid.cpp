@@ -19,6 +19,8 @@
 #include <QScreen>
 #include <QRect>
 #include <QFileDialog>
+#include <QMessageBox>
+#include <QCloseEvent>
 #include <QKeySequence>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -110,8 +112,8 @@ bool MainWid::Init()
     }
 
 
-    m_stCtrlbarAnimationShow = new QPropertyAnimation(ui->CtrlBarWid, "geometry");
-    m_stCtrlbarAnimationHide = new QPropertyAnimation(ui->CtrlBarWid, "geometry");
+    m_stCtrlbarAnimationShow = new QPropertyAnimation(ui->CtrlBarWid, "geometry", this);
+    m_stCtrlbarAnimationHide = new QPropertyAnimation(ui->CtrlBarWid, "geometry", this);
 
     if (m_stAboutWidget.Init() == false)
     {
@@ -209,9 +211,13 @@ bool MainWid::ConnectSignalSlots()
     connect(this, &MainWid::SigSeekBack, VideoCtl::GetInstance(), &VideoCtl::OnSeekBack);
     connect(this, &MainWid::SigAddVolume, VideoCtl::GetInstance(), &VideoCtl::OnAddVolume);
     connect(this, &MainWid::SigSubVolume, VideoCtl::GetInstance(), &VideoCtl::OnSubVolume);
+    connect(this, &MainWid::SigPlayOrPause, VideoCtl::GetInstance(), &VideoCtl::OnPause);
     connect(this, &MainWid::SigOpenFile, &m_stPlaylist, &Playlist::OnAddFileAndPlay);
     
     
+    connect(VideoCtl::GetInstance(), &VideoCtl::SigPlayMsg, this, [this](const QString &strMsg) {
+        QMessageBox::warning(this, tr("播放失败"), strMsg);
+    }, Qt::QueuedConnection);
     connect(VideoCtl::GetInstance(), &VideoCtl::SigVideoTotalSeconds, ui->CtrlBarWid, &CtrlBar::OnVideoTotalSeconds);
     connect(VideoCtl::GetInstance(), &VideoCtl::SigVideoPlaySeconds, ui->CtrlBarWid, &CtrlBar::OnVideoPlaySeconds);
     connect(VideoCtl::GetInstance(), &VideoCtl::SigVideoVolume, ui->CtrlBarWid, &CtrlBar::OnVideopVolume);
@@ -306,6 +312,15 @@ void MainWid::mouseMoveEvent(QMouseEvent *event)
 void MainWid::contextMenuEvent(QContextMenuEvent* event)
 {
     m_stMenu.exec(event->globalPos());
+}
+
+void MainWid::closeEvent(QCloseEvent *event)
+{
+    m_stCtrlBarAnimationTimer.stop();
+    m_stFullscreenMouseDetectTimer.stop();
+    stCtrlBarHideTimer.stop();
+    VideoCtl::Shutdown();
+    QMainWindow::closeEvent(event);
 }
 
 //从拖放事件中取出第一个受支持的媒体文件
@@ -510,6 +525,10 @@ void MainWid::OpenFile()
 {
     QString strFileName = QFileDialog::getOpenFileName(this, "打开文件", QDir::homePath(),
         Playlist::MediaFileFilter());
+    if (strFileName.isEmpty())
+    {
+        return;
+    }
 
     emit SigOpenFile(strFileName);
 }

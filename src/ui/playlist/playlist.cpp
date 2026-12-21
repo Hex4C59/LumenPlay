@@ -74,7 +74,7 @@ bool Playlist::InitUi()
             ui->List->addItem(pItem);
         }
     }
-    if (strListPlaylist.length() > 0)
+    if (ui->List->count() > 0)
     {
         ui->List->setCurrentRow(0);
     }
@@ -173,6 +173,20 @@ QString Playlist::MediaFileFilter()
         "所有文件(*.*)");
 }
 
+static QListWidgetItem *FindItemByPath(QListWidget *list, const QString &filePath)
+{
+    const QString targetPath = QDir::cleanPath(filePath);
+    for (int i = 0; i < list->count(); ++i)
+    {
+        QListWidgetItem *item = list->item(i);
+        if (QDir::cleanPath(item->data(Qt::UserRole).toString()) == targetPath)
+        {
+            return item;
+        }
+    }
+    return nullptr;
+}
+
 void Playlist::OnAddFile(QString strFileName)
 {
     if (!IsSupportedMedia(strFileName))
@@ -180,21 +194,14 @@ void Playlist::OnAddFile(QString strFileName)
         return;
     }
 
-
     QFileInfo fileInfo(strFileName);
-	QList<QListWidgetItem *> listItem = ui->List->findItems(fileInfo.fileName(), Qt::MatchExactly);
-    QListWidgetItem *pItem = nullptr;
-	if (listItem.isEmpty())
-	{
-        pItem = new QListWidgetItem(ui->List);
+    if (FindItemByPath(ui->List, fileInfo.filePath()) == nullptr)
+    {
+        QListWidgetItem *pItem = new QListWidgetItem(ui->List);
         pItem->setData(Qt::UserRole, QVariant(fileInfo.filePath()));  // 用户数据
         pItem->setText(fileInfo.fileName());  // 显示文本
         pItem->setToolTip(fileInfo.filePath());
         ui->List->addItem(pItem);
-	}
-    else
-    {
-        pItem = listItem.at(0);
     }
 }
 
@@ -205,9 +212,8 @@ void Playlist::OnAddFileAndPlay(QString strFileName)
         return;
     }
     QFileInfo fileInfo(strFileName);
-    QList<QListWidgetItem *> listItem = ui->List->findItems(fileInfo.fileName(), Qt::MatchExactly);
-    QListWidgetItem *pItem = nullptr;
-    if (listItem.isEmpty())
+    QListWidgetItem *pItem = FindItemByPath(ui->List, fileInfo.filePath());
+    if (pItem == nullptr)
     {
         pItem = new QListWidgetItem(ui->List);
         pItem->setData(Qt::UserRole, QVariant(fileInfo.filePath()));  // 用户数据
@@ -215,43 +221,45 @@ void Playlist::OnAddFileAndPlay(QString strFileName)
         pItem->setToolTip(fileInfo.filePath());
         ui->List->addItem(pItem);
     }
-    else
-    {
-        pItem = listItem.at(0);
-    }
     on_List_itemDoubleClicked(pItem);
 }
 
 void Playlist::OnBackwardPlay()
 {
-    if (m_nCurrentPlayListIndex == 0)
+    const int count = ui->List->count();
+    if (count <= 0)
     {
-        m_nCurrentPlayListIndex = ui->List->count() - 1;
-        on_List_itemDoubleClicked(ui->List->item(m_nCurrentPlayListIndex));
-        ui->List->setCurrentRow(m_nCurrentPlayListIndex);
+        m_nCurrentPlayListIndex = -1;
+        return;
     }
-    else
+
+    if (m_nCurrentPlayListIndex < 0 || m_nCurrentPlayListIndex >= count)
     {
-        m_nCurrentPlayListIndex--;
-        on_List_itemDoubleClicked(ui->List->item(m_nCurrentPlayListIndex));
-        ui->List->setCurrentRow(m_nCurrentPlayListIndex);
+        const int cur = ui->List->currentRow();
+        m_nCurrentPlayListIndex = (cur >= 0 && cur < count) ? cur : 0;
     }
+
+    m_nCurrentPlayListIndex = (m_nCurrentPlayListIndex == 0) ? (count - 1) : (m_nCurrentPlayListIndex - 1);
+    on_List_itemDoubleClicked(ui->List->item(m_nCurrentPlayListIndex));
 }
 
 void Playlist::OnForwardPlay()
 {
-    if (m_nCurrentPlayListIndex == ui->List->count() - 1)
+    const int count = ui->List->count();
+    if (count <= 0)
     {
-        m_nCurrentPlayListIndex = 0;
-        on_List_itemDoubleClicked(ui->List->item(m_nCurrentPlayListIndex));
-        ui->List->setCurrentRow(m_nCurrentPlayListIndex);
+        m_nCurrentPlayListIndex = -1;
+        return;
     }
-    else
+
+    if (m_nCurrentPlayListIndex < 0 || m_nCurrentPlayListIndex >= count)
     {
-        m_nCurrentPlayListIndex++;
-        on_List_itemDoubleClicked(ui->List->item(m_nCurrentPlayListIndex));
-        ui->List->setCurrentRow(m_nCurrentPlayListIndex);
+        const int cur = ui->List->currentRow();
+        m_nCurrentPlayListIndex = (cur >= 0 && cur < count) ? cur : (count - 1);
     }
+
+    m_nCurrentPlayListIndex = (m_nCurrentPlayListIndex == count - 1) ? 0 : (m_nCurrentPlayListIndex + 1);
+    on_List_itemDoubleClicked(ui->List->item(m_nCurrentPlayListIndex));
 }
 
 void Playlist::dropEvent(QDropEvent *event)

@@ -64,6 +64,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event);
 
     void contextMenuEvent(QContextMenuEvent* event);
+    void closeEvent(QCloseEvent *event) override;
 
     //从拖放事件的 mime 数据里取第一个受支持的媒体文件
     bool TakeMediaFileFromMime(QDropEvent *event, QString &strFileName);

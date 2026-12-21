@@ -105,7 +105,7 @@ private slots:
 private:
     Ui::Playlist *ui;
 
-    int m_nCurrentPlayListIndex;
+    int m_nCurrentPlayListIndex = -1;
 };
 
 #endif // PLAYLIST_H
