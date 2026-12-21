@@ -1,0 +1,15 @@
+<RCC>
+    <qresource prefix="/res">
+        <file>fa-solid-900.ttf</file>
+        <file>fontawesome-webfont.ttf</file>
+        <file>Player.ico</file>
+        <file>player.png</file>
+        <file>qss/about.css</file>
+        <file>qss/ctrlbar.css</file>
+        <file>qss/mainwid.css</file>
+        <file>qss/playlist.css</file>
+        <file>qss/show.css</file>
+        <file>qss/title.css</file>
+        <file>menu.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,26 @@
+#pragma once
+
+#include "queues.h"
+
+#include <thread>
+
+//解码器，管理数据队列
+typedef struct Decoder {
+    AVPacket* pkt;
+    PacketQueue* queue;
+    AVCodecContext* avctx;
+    int pkt_serial;
+    int finished;
+    int packet_pending;
+    SDL_cond* empty_queue_cond;
+    int64_t start_pts;
+    AVRational start_pts_tb;
+    int64_t next_pts;
+    AVRational next_pts_tb;
+    std::thread decode_thread;
+} Decoder;
+
+int decoder_init(Decoder* d, AVCodecContext* avctx, PacketQueue* queue, SDL_cond* empty_queue_cond);
+int decoder_decode_frame(Decoder *d, AVFrame *frame, AVSubtitle *sub);
+void decoder_destroy(Decoder *d);
+void decoder_abort(Decoder* d, FrameQueue* fq);
