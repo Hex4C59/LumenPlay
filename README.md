@@ -5,9 +5,6 @@
 [![GitHub stars](https://img.shields.io/github/stars/itisyang/playerdemo.svg)](https://github.com/itisyang/playerdemo/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/itisyang/playerdemo.svg)](https://github.com/itisyang/playerdemo/network)
 [![GitHub release](https://img.shields.io/github/release/itisyang/playerdemo.svg)](https://github.com/itisyang/playerdemo/releases)
-![Build Status](https://github.com/itisyang/playerdemo/actions/workflows/windows.yml/badge.svg)
-![Build Status](https://github.com/itisyang/playerdemo/actions/workflows/macos.yml/badge.svg)
-![Build Status](https://github.com/itisyang/playerdemo/actions/workflows/ubuntu.yml/badge.svg)
 ![language](https://img.shields.io/badge/language-c++-DeepPink.svg)
 [![GitHub license](https://img.shields.io/github/license/itisyang/playerdemo.svg)](https://github.com/itisyang/playerdemo/blob/master/LICENSE)
 
@@ -17,9 +14,9 @@
 https://itisyang.github.io/playerdemo/
 
 ## 简介
-- 使用 FFmpeg-5.1 (x64) 解码，SDL2-2.0.7 (x64) 渲染。  
-- 在 Windows 下使用 Qt5.12.x (MinGW x64) 开发。  
-- 项目目录下的 .pro 文件，支持在多平台（Windows、Linux、Mac）下 QtCreator 打开编译调试。  
+- 使用 FFmpeg 5.1 解码，SDL2 2.26.2 渲染。
+- Windows 开发环境为 Qt 6.8.3 和 MSVC x64。
+- 使用 qmake 管理工程，可在 Qt Creator 中打开 `playerdemo.pro`。
 
 ![playerdemo_play](https://cdn.staticaly.com/gh/itisyang/MyImages@master/images/playerdemo_play.png)
 
@@ -41,17 +38,29 @@ https://itisyang.github.io/playerdemo/
 播放状态定义在 `state.h`，队列和解码器分别见 `queues.h` 和 `decoder.h`。
 
 同一控件的 `.h`、`.cpp` 和 `.ui` 放在一起。跨目录引用头文件时从 `src/` 开始写相对路径，
-例如 `#include "playback/videoctl.h"`。qmake 将表单头文件生成到构建目录下的 `build/ui/`。
+例如 `#include "playback/videoctl.h"`。
 
 ## 沟通
 - Issues: 欢迎给我提 issues，关于本项目的问题，请优先提 issues，我会尽量当天回复。
 
-## Windows平台编译调试
-1. 下载 FFmpeg、SDL2 动态库，dll放在 bin 目录下，头文件和lib文件替换掉lib文件夹中的内容。(直接从官网下载即可)  
-    FFmpeg 库下载地址 [https://ffmpeg.zeranoe.com/builds/](https://ffmpeg.zeranoe.com/builds/)  
-    SDL2 库下载地址 [https://www.libsdl.org/download-2.0.php](https://www.libsdl.org/download-2.0.php)  
-2. 使用 QtCreator 打开 playerdemo.pro。  
-3. 编译运行。  
+## Windows 构建和运行
+
+首次构建需将与 `lib/` 中导入库匹配的 FFmpeg 和 SDL2 x64 DLL 放入 `bin/`。
+如需自定义工具链，设置 `QT_ROOT` 指向 Qt 的 MSVC 安装目录，`VCVARS64` 指向 `vcvars64.bat`。
+
+从项目根目录运行以下命令。
+
+```powershell
+.\scripts\build.cmd
+.\bin\playerdemo.exe
+```
+
+脚本在 `build/` 中执行 qmake 和 nmake，再把 Qt 运行库部署到 `bin/`。
+Makefile、`.qmake.stash`、`ui/`、`debug/` 和 `release/` 都在 `build/` 内。
+需要全量重建时可删除 `build/` 后重新运行脚本。使用 Qt Creator 时也可将构建目录设为 `build/`。
+
+使用 Zed 或 clangd 时，首次构建后以及增删源文件后运行
+`python scripts/gen-compile-commands.py`，更新根目录的 `compile_commands.json`。
 
 ## Linux平台编译调试  
 1. 安装 SDL2相关的开发包 libsdl2-dev。  
@@ -92,5 +101,4 @@ https://itisyang.github.io/playerdemo/
 ## 其他
 
     编译时，注意统一静态库与动态库的版本、位数。若开发环境为64位，库及头文件均要64位。  
-    tag中的打包版本使用actions打包，不包含ffmpeg和SDL2动态库，后续研究如何一起打包。
 

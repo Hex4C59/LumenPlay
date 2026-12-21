@@ -17,7 +17,8 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-QT_ROOT = Path(r"D:\Dev\SDKs\Qt\6.8.3\msvc2022_64")
+BUILD_DIR = PROJECT_ROOT / "build"
+QT_ROOT = Path(os.environ.get("QT_ROOT", r"D:\Dev\SDKs\Qt\6.8.3\msvc2022_64"))
 
 # 与 Makefile.Release 的 DEFINES 保持一致
 DEFINES = [
@@ -55,7 +56,7 @@ INCLUDE_DIRS = [
 ]
 
 # 对应 qmake 的 UI_DIR 和 Release 构建时的 MOC_DIR。
-EXTRA_INCLUDE_DIRS = [PROJECT_ROOT / "build" / "ui", PROJECT_ROOT / "release"]
+EXTRA_INCLUDE_DIRS = [BUILD_DIR / "ui", BUILD_DIR / "release"]
 
 
 def find_clang() -> str:
@@ -80,7 +81,7 @@ def find_clang() -> str:
 def main() -> int:
     if not QT_ROOT.exists():
         print(f"错误：找不到 Qt 目录 {QT_ROOT}", file=sys.stderr)
-        print("请修改脚本顶部的 QT_ROOT 后重试。", file=sys.stderr)
+        print("请设置 QT_ROOT 环境变量后重试。", file=sys.stderr)
         return 1
 
     sources = sorted((PROJECT_ROOT / "src").rglob("*.cpp"))
@@ -104,7 +105,7 @@ def main() -> int:
             {
                 "directory": str(PROJECT_ROOT),
                 "file": str(src),
-                "output": str(PROJECT_ROOT / "release" / (src.stem + ".obj")),
+                "output": str(BUILD_DIR / "release" / (src.stem + ".obj")),
                 "arguments": args + ["-c", str(src)],
             }
         )

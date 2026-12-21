@@ -61,17 +61,15 @@ git config https.proxy http://127.0.0.1:7897
 | SDL2 | 2.26.2 x64，DLL 放在 `bin/` |
 | 构建方式 | qmake + nmake（`playerdemo.pro`） |
 
-构建步骤：
+在项目根目录运行 Windows 构建脚本。
 
-```bash
-call "D:\APP\code\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
-set PATH=D:\Dev\SDKs\Qt\6.8.3\msvc2022_64\bin;%PATH%
-qmake
-nmake release
-windeployqt --no-translations --no-compiler-runtime bin\playerdemo.exe
+```powershell
+.\scripts\build.cmd
 ```
 
-`bin/`、`dist/`、qmake 构建产物均已在 `.gitignore` 中排除，不入库。
+脚本在 `build/` 中运行 `qmake ..\playerdemo.pro` 和 `nmake release`，
+再用 `windeployqt` 将运行库部署到 `bin/`。手动构建时也在 `build/` 中运行 qmake，
+避免在项目根目录生成 Makefile 和缓存。构建产物不入库。
 
 ## 编辑器（Zed / clangd）
 
@@ -84,7 +82,7 @@ Qt / SDL2 / FFmpeg 头文件，编辑器会满屏报 `file not found`。
 python scripts/gen-compile-commands.py
 ```
 
-升级 Qt 后修改脚本顶部的 `QT_ROOT` 再重新运行。
+更换 Qt 版本时可设置 `QT_ROOT` 环境变量，构建和编译数据库脚本共用该路径。
 
 ## 代码约定
 
