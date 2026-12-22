@@ -31,9 +31,7 @@ VideoState* VideoCtl::stream_open(const char *filename)
     is->filename = av_strdup(filename);
     if (!is->filename)
         goto fail;
-    //指定输入格式
-    is->ytop = 0;
-    is->xleft = 0;
+
 
     /* start video display */
     //初始化视频帧队列
@@ -65,7 +63,7 @@ VideoState* VideoCtl::stream_open(const char *filename)
     is->audio_volume = startup_volume;
 
     emit SigVideoVolume(startup_volume * 1.0 / SDL_MIX_MAXVOLUME);
-    emit SigPauseStat(is->paused);
+    emit SigPauseStat(is->paused.load() != 0);
 
     is->av_sync_type = AV_SYNC_AUDIO_MASTER;
     //构建读取线程
@@ -91,10 +89,14 @@ void VideoCtl::stream_component_close(VideoState *is, int stream_index)
     switch (codecpar->codec_type) {
     case AVMEDIA_TYPE_AUDIO:
         decoder_abort(&is->auddec, &is->sampq);
-        SDL_CloseAudioDevice(audio_dev);
-        audio_dev = 0;
+        if (audio_dev) {
+            SDL_CloseAudioDevice(audio_dev);
+            audio_dev = 0;
+        }
         decoder_destroy(&is->auddec);
         swr_free(&is->swr_ctx);
+        av_channel_layout_uninit(&is->audio_src.ch_layout);
+        av_channel_layout_uninit(&is->audio_tgt.ch_layout);
         av_freep(&is->audio_buf1);
         is->audio_buf1_size = 0;
         is->audio_buf = NULL;
@@ -163,16 +165,11 @@ void VideoCtl::stream_close(VideoState *is)
     frame_queue_destroy(&is->sampq);
     frame_queue_destroy(&is->subpq);
     SDL_DestroyCond(is->continue_read_thread);
+    av_channel_layout_uninit(&is->audio_src.ch_layout);
+    av_channel_layout_uninit(&is->audio_tgt.ch_layout);
     sws_freeContext(is->img_convert_ctx);
     sws_freeContext(is->sub_convert_ctx);
     av_free(is->filename);
-
-    if (is->vis_texture)
-        SDL_DestroyTexture(is->vis_texture);
-    if (is->vid_texture)
-        SDL_DestroyTexture(is->vid_texture);
-    if (is->sub_texture)
-        SDL_DestroyTexture(is->sub_texture);
     delete is;
 }
 
@@ -191,6 +188,7 @@ int VideoCtl::stream_component_open(VideoState *is, int stream_index)
     memset(&ch_layout, 0, sizeof(AVChannelLayout));
     int ret = 0;
     int stream_lowres = 0;
+    bool audio_opened = false;
 
     if (stream_index < 0 || stream_index >= ic->nb_streams)
         return -1;
@@ -279,8 +277,14 @@ int VideoCtl::stream_component_open(VideoState *is, int stream_index)
         /* prepare audio output */
         if ((ret = audio_open(is, &ch_layout, sample_rate, &is->audio_tgt)) < 0)
             goto fail;
+        audio_opened = true;
         is->audio_hw_buf_size = ret;
-        is->audio_src = is->audio_tgt;
+        is->audio_src.freq = is->audio_tgt.freq;
+        is->audio_src.fmt = is->audio_tgt.fmt;
+        is->audio_src.frame_size = is->audio_tgt.frame_size;
+        is->audio_src.bytes_per_sec = is->audio_tgt.bytes_per_sec;
+        if ((ret = av_channel_layout_copy(&is->audio_src.ch_layout, &is->audio_tgt.ch_layout)) < 0)
+            goto fail;
         is->audio_buf_size = 0;
         is->audio_buf_index = 0;
 
@@ -331,6 +335,10 @@ int VideoCtl::stream_component_open(VideoState *is, int stream_index)
     goto out;
 
 fail:
+    if (audio_opened && audio_dev) {
+        SDL_CloseAudioDevice(audio_dev);
+        audio_dev = 0;
+    }
     avcodec_free_context(&avctx);
 out:
     av_channel_layout_uninit(&ch_layout);
@@ -611,22 +619,31 @@ void VideoCtl::ReadThread(VideoState *is)
     for (;;) {
         if (is->abort_request)
             break;
-        if (is->paused != is->last_paused) {
-            is->last_paused = is->paused;
-            if (is->paused)
+        const int paused_now = is->paused.load();
+        if (paused_now != is->last_paused) {
+            is->last_paused = paused_now;
+            if (paused_now)
                 is->read_pause_return = av_read_pause(ic);
             else
                 av_read_play(ic);
         }
 
-        if (is->seek_req) {
-            int64_t seek_target = is->seek_pos;
-            int64_t seek_min = is->seek_rel > 0 ? seek_target - is->seek_rel + 2 : INT64_MIN;
-            int64_t seek_max = is->seek_rel < 0 ? seek_target - is->seek_rel - 2 : INT64_MAX;
+        if (is->seek_req.load()) {
+            int64_t seek_target = 0;
+            int64_t seek_rel = 0;
+            int seek_flags = 0;
+            {
+                std::lock_guard<std::mutex> seek_lock(is->seek_mutex);
+                seek_target = is->seek_pos;
+                seek_rel = is->seek_rel;
+                seek_flags = is->seek_flags;
+            }
+            int64_t seek_min = seek_rel > 0 ? seek_target - seek_rel + 2 : INT64_MIN;
+            int64_t seek_max = seek_rel < 0 ? seek_target - seek_rel - 2 : INT64_MAX;
             // FIXME the +-2 is due to rounding being not done in the correct direction in generation
             //      of the seek_pos/seek_rel variables
 
-            ret = avformat_seek_file(is->ic, -1, seek_min, seek_target, seek_max, is->seek_flags);
+            ret = avformat_seek_file(is->ic, -1, seek_min, seek_target, seek_max, seek_flags);
             if (ret < 0) {
                 av_log(NULL, AV_LOG_ERROR,
                     "%s: error while seeking\n", is->ic->url);
@@ -638,17 +655,20 @@ void VideoCtl::ReadThread(VideoState *is)
                     packet_queue_flush(&is->subtitleq);
                 if (is->video_stream >= 0)
                     packet_queue_flush(&is->videoq);
-                if (is->seek_flags & AVSEEK_FLAG_BYTE) {
+                if (seek_flags & AVSEEK_FLAG_BYTE) {
                     set_clock(&is->extclk, NAN, 0);
                 }
                 else {
                     set_clock(&is->extclk, seek_target / (double)AV_TIME_BASE, 0);
                 }
             }
-            is->seek_req = 0;
+            {
+                std::lock_guard<std::mutex> seek_lock(is->seek_mutex);
+                is->seek_req.store(0);
+            }
             is->queue_attachments_req = 1;
-            is->eof = 0;
-            if (is->paused)
+            is->eof.store(0);
+            if (is->paused.load())
                 step_to_next_frame(is);
         }
         if (is->queue_attachments_req) {

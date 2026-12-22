@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+
 #include <SDL2/SDL_mutex.h>
 
 extern "C" {
@@ -10,11 +13,11 @@ extern "C" {
 //数据包队列
 typedef struct PacketQueue {
     AVFifo* pkt_list;
-    int nb_packets;
-    int size;
-    int64_t duration;
-    int abort_request;
-    int serial;
+    std::atomic<int> nb_packets{0};
+    std::atomic<int> size{0};
+    std::atomic<int64_t> duration{0};
+    std::atomic<int> abort_request{0};
+    std::atomic<int> serial{0};
     SDL_mutex* mutex;
     SDL_cond* cond;
 } PacketQueue;
@@ -55,10 +58,10 @@ typedef struct FrameQueue {
     Frame queue[FRAME_QUEUE_SIZE];
     int rindex;
     int windex;
-    int size;
+    std::atomic<int> size{0};
     int max_size;
     int keep_last;
-    int rindex_shown;
+    std::atomic<int> rindex_shown{0};
     SDL_mutex* mutex;
     SDL_cond* cond;
     PacketQueue* pktq;

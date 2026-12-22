@@ -18,7 +18,8 @@ extern "C" {
 
 double VideoCtl::get_clock(Clock *c)
 {
-    if (*c->queue_serial != c->serial)
+    std::lock_guard<std::mutex> lock(c->mutex);
+    if (c->queue_serial->load() != c->serial.load())
         return NAN;
     if (c->paused) {
         return c->pts;
@@ -29,12 +30,19 @@ double VideoCtl::get_clock(Clock *c)
     }
 }
 
+double VideoCtl::get_clock_pts(Clock *c)
+{
+    std::lock_guard<std::mutex> lock(c->mutex);
+    return c->pts;
+}
+
 void VideoCtl::set_clock_at(Clock *c, double pts, int serial, double time)
 {
+    std::lock_guard<std::mutex> lock(c->mutex);
     c->pts = pts;
     c->last_updated = time;
     c->pts_drift = c->pts - time;
-    c->serial = serial;
+    c->serial.store(serial);
 }
 
 void VideoCtl::set_clock(Clock *c, double pts, int serial)
@@ -45,16 +53,29 @@ void VideoCtl::set_clock(Clock *c, double pts, int serial)
 
 void VideoCtl::set_clock_speed(Clock *c, double speed)
 {
-    set_clock(c, get_clock(c), c->serial);
+    std::lock_guard<std::mutex> lock(c->mutex);
+    double time = av_gettime_relative() / 1000000.0;
+    double cur_pts = NAN;
+    if (c->queue_serial->load() == c->serial.load()) {
+        cur_pts = c->paused ? c->pts : (c->pts_drift + time - (time - c->last_updated) * (1.0 - c->speed));
+    }
+    c->pts = cur_pts;
+    c->last_updated = time;
+    c->pts_drift = c->pts - time;
     c->speed = speed;
 }
 
-void VideoCtl::init_clock(Clock *c, int *queue_serial)
+void VideoCtl::init_clock(Clock *c, std::atomic<int> *queue_serial)
 {
+    std::lock_guard<std::mutex> lock(c->mutex);
+    double time = av_gettime_relative() / 1000000.0;
     c->speed = 1.0;
     c->paused = 0;
     c->queue_serial = queue_serial;
-    set_clock(c, NAN, -1);
+    c->pts = NAN;
+    c->last_updated = time;
+    c->pts_drift = c->pts - time;
+    c->serial.store(-1);
 }
 
 void VideoCtl::sync_clock_to_slave(Clock *c, Clock *slave)
@@ -62,7 +83,7 @@ void VideoCtl::sync_clock_to_slave(Clock *c, Clock *slave)
     double clock = get_clock(c);
     double slave_clock = get_clock(slave);
     if (!std::isnan(slave_clock) && (std::isnan(clock) || fabs(clock - slave_clock) > AV_NOSYNC_THRESHOLD))
-        set_clock(c, slave_clock, slave->serial);
+        set_clock(c, slave_clock, slave->serial.load());
 }
 
 int VideoCtl::get_master_sync_type(VideoState *is) {
@@ -103,18 +124,22 @@ double VideoCtl::get_master_clock(VideoState *is)
 }
 
 void VideoCtl::check_external_clock_speed(VideoState *is) {
-    if (is->video_stream >= 0 && is->videoq.nb_packets <= EXTERNAL_CLOCK_MIN_FRAMES ||
-        is->audio_stream >= 0 && is->audioq.nb_packets <= EXTERNAL_CLOCK_MIN_FRAMES) {
-        set_clock_speed(&is->extclk, FFMAX(EXTERNAL_CLOCK_SPEED_MIN, is->extclk.speed - EXTERNAL_CLOCK_SPEED_STEP));
+    double cur_speed = 1.0;
+    {
+        std::lock_guard<std::mutex> lock(is->extclk.mutex);
+        cur_speed = is->extclk.speed;
     }
-    else if ((is->video_stream < 0 || is->videoq.nb_packets > EXTERNAL_CLOCK_MAX_FRAMES) &&
-        (is->audio_stream < 0 || is->audioq.nb_packets > EXTERNAL_CLOCK_MAX_FRAMES)) {
-        set_clock_speed(&is->extclk, FFMIN(EXTERNAL_CLOCK_SPEED_MAX, is->extclk.speed + EXTERNAL_CLOCK_SPEED_STEP));
+    if ((is->video_stream >= 0 && is->videoq.nb_packets.load() <= EXTERNAL_CLOCK_MIN_FRAMES) ||
+        (is->audio_stream >= 0 && is->audioq.nb_packets.load() <= EXTERNAL_CLOCK_MIN_FRAMES)) {
+        set_clock_speed(&is->extclk, FFMAX(EXTERNAL_CLOCK_SPEED_MIN, cur_speed - EXTERNAL_CLOCK_SPEED_STEP));
+    }
+    else if ((is->video_stream < 0 || is->videoq.nb_packets.load() > EXTERNAL_CLOCK_MAX_FRAMES) &&
+        (is->audio_stream < 0 || is->audioq.nb_packets.load() > EXTERNAL_CLOCK_MAX_FRAMES)) {
+        set_clock_speed(&is->extclk, FFMIN(EXTERNAL_CLOCK_SPEED_MAX, cur_speed + EXTERNAL_CLOCK_SPEED_STEP));
     }
     else {
-        double speed = is->extclk.speed;
-        if (speed != 1.0)
-            set_clock_speed(&is->extclk, speed + EXTERNAL_CLOCK_SPEED_STEP * (1.0 - speed) / fabs(1.0 - speed));
+        if (cur_speed != 1.0)
+            set_clock_speed(&is->extclk, cur_speed + EXTERNAL_CLOCK_SPEED_STEP * (1.0 - cur_speed) / fabs(1.0 - cur_speed));
     }
 }
 

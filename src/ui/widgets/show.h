@@ -21,6 +21,8 @@
 #include <QActionGroup>
 #include <QAction>
 
+class VideoGLWidget;
+
 namespace Ui {
 class Show;
 }
@@ -109,14 +111,12 @@ private:
 	 * @brief	连接信号槽	
 	 */
 	bool ConnectSignalSlots();
-
-
-    void ChangeShow();
 signals:
     void SigOpenFile(QString strFileName);///< 增加视频文件
 	void SigPlay(QString strFile); ///<播放
 								   
 	void SigFullScreen();//全屏播放
+    void SigExitFullScreen();//退出全屏
     void SigPlayOrPause();
     void SigStop();
     void SigShowMenu();
@@ -127,9 +127,7 @@ signals:
     void SigSubVolume();
 private:
     Ui::Show *ui;
-
-    int m_nLastFrameWidth; ///< 记录视频宽高
-    int m_nLastFrameHeight;
+    VideoGLWidget *m_pGLWidget;
 
     QTimer timerShowCursor;
 

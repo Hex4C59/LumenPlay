@@ -14,9 +14,10 @@
 #include "decoder.h"
 
 #include <atomic>
+#include <cstdint>
+#include <mutex>
 #include <thread>
-
-#include <SDL2/SDL_render.h>
+#include <vector>
 
 extern "C" {
 #include <libavcodec/avfft.h>
@@ -50,13 +51,14 @@ typedef struct AudioParams {
 
 //时钟
 typedef struct Clock {
+    std::mutex mutex;
     double pts;           /* clock base */
     double pts_drift;     /* clock base minus time at which we updated the clock */
     double last_updated;
     double speed;
-    int serial;           /* clock is based on a packet with this serial */
+    std::atomic<int> serial{0}; /* clock is based on a packet with this serial */
     int paused;
-    int *queue_serial;    /* pointer to the current packet queue serial, used for obsolete clock detection */
+    std::atomic<int> *queue_serial; /* pointer to the current packet queue serial, used for obsolete clock detection */
 } Clock;
 
 enum {
@@ -72,11 +74,13 @@ typedef struct VideoState {
     std::atomic<int> abort_request{0}; //停止读取标志
     std::atomic<bool> streams_ready{false}; //媒体和解码器初始化完成
     int last_reported_seconds = -1;
-    int force_refresh;
-    int paused;
+    std::atomic<int> force_refresh{0};
+    std::atomic<int> paused{0};
     int last_paused;
     int queue_attachments_req;
-    int seek_req;
+    std::mutex seek_mutex; //保护跳转请求与目标参数
+    std::mutex pause_mutex; //保护暂停切换与时钟状态更新
+    std::atomic<int> seek_req{0};
     int seek_flags;
     int64_t seek_pos;
     int64_t seek_rel;
@@ -115,7 +119,7 @@ typedef struct VideoState {
     unsigned int audio_buf1_size;
     int audio_buf_index; /* in bytes */
     int audio_write_buf_size;
-    int audio_volume;
+    std::atomic<int> audio_volume{0};
 
     struct AudioParams audio_src;
 
@@ -133,9 +137,9 @@ typedef struct VideoState {
     int xpos;
     double last_vis_time;
 
-    SDL_Texture* vis_texture;
-    SDL_Texture* sub_texture;
-    SDL_Texture* vid_texture;
+    std::vector<uint8_t> sub_rgba;
+    int sub_width = 0;
+    int sub_height = 0;
 
     int subtitle_stream;
     AVStream *subtitle_st;
@@ -150,11 +154,10 @@ typedef struct VideoState {
     double max_frame_duration;      // maximum duration of a frame - above this, we consider the jump a timestamp discontinuity
     struct SwsContext *img_convert_ctx;
     struct SwsContext *sub_convert_ctx;
-    int eof;
+    std::atomic<int> eof{0};
 
     char *filename;
-    int width, height, xleft, ytop;
-    int step;
+    std::atomic<int> step{0};
 
     int last_video_stream, last_audio_stream, last_subtitle_stream;
 

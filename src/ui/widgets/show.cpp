@@ -11,20 +11,22 @@
 
 
 #include <QDebug>
-#include <QMutex>
-#include <cmath>
+#include <QVBoxLayout>
 
 #include "show.h"
 #include "ui_show.h"
+#include "videoglwidget.h"
 
 #include "common/globalhelper.h"
 #include "playback/videoctl.h"
+#include "ui/playlist/playlist.h"
 
 #pragma execution_character_set("utf-8")
 
 Show::Show(QWidget *parent) :
     QWidget(parent),
     ui(new Ui::Show),
+    m_pGLWidget(nullptr),
     m_stActionGroup(this),
     m_stMenu(this)
 {
@@ -33,27 +35,27 @@ Show::Show(QWidget *parent) :
     //加载样式
     setStyleSheet(GlobalHelper::GetQssStr("://res/qss/show.css"));
     setAcceptDrops(true);
-    //空闲、纯音频和视频黑边由 Qt 绘制背景。
     setAttribute(Qt::WA_StyledBackground);
-
     this->setMouseTracking(true);
-    
 
-
-    m_nLastFrameWidth = 0; ///< 记录视频宽高
-    m_nLastFrameHeight = 0;
+    // 使用原生 QOpenGLWidget 铺满显示区，按物理像素自算高 DPI 等比视口。
+    ui->label->hide();
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    m_pGLWidget = new VideoGLWidget(this);
+    layout->addWidget(m_pGLWidget);
 
     m_stActionGroup.addAction("全屏");
     m_stActionGroup.addAction("暂停");
     m_stActionGroup.addAction("停止");
 
     m_stMenu.addActions(m_stActionGroup.actions());
-
-    
 }
 
 Show::~Show()
 {
+    VideoCtl::ClearFrameCallback();
     delete ui;
 }
 
@@ -64,97 +66,86 @@ bool Show::Init()
         return false;
     }
 
+    if (auto *pCtl = VideoCtl::GetInstance())
+    {
+        VideoGLWidget *glWidget = m_pGLWidget;
+        pCtl->SetFrameCallback([glWidget](VideoFramePtr frame) {
+            if (glWidget)
+            {
+                glWidget->PresentFrame(std::move(frame));
+            }
+        });
+    }
+
     return true;
 }
 
 void Show::OnFrameDimensionsChanged(int nFrameWidth, int nFrameHeight)
 {
     qDebug() << "Show::OnFrameDimensionsChanged" << nFrameWidth << nFrameHeight;
-    //SDL 开始出画后，不让 Qt 的背景覆盖视频。
-    ui->label->setUpdatesEnabled(false);
-    m_nLastFrameWidth = nFrameWidth;
-    m_nLastFrameHeight = nFrameHeight;
-    
-    ChangeShow();
-}
-
-void Show::ChangeShow()
-{
-    g_show_rect_mutex.lock();
-
-    if (m_nLastFrameWidth == 0 && m_nLastFrameHeight == 0)
-    {
-        ui->label->setGeometry(0, 0, width(), height());
-    }
-    else
-    {
-        float aspect_ratio;
-        int width, height, x, y;
-        int scr_width = this->width();
-        int scr_height = this->height();
-
-        aspect_ratio = (float)m_nLastFrameWidth / (float)m_nLastFrameHeight;
-
-        height = scr_height;
-        width = lrint(height * aspect_ratio) & ~1;
-        if (width > scr_width)
-        {
-            width = scr_width;
-            height = lrint(width / aspect_ratio) & ~1;
-        }
-        x = (scr_width - width) / 2;
-        y = (scr_height - height) / 2;
-
-
-        ui->label->setGeometry(x, y, width, height);
-    }
-
-    g_show_rect_mutex.unlock();
 }
 
 void Show::dragEnterEvent(QDragEnterEvent *event)
 {
-//    if(event->mimeData()->hasFormat("text/uri-list"))
-//    {
-//        event->acceptProposedAction();
-//    }
-    event->acceptProposedAction();
+    if (event == nullptr || event->mimeData() == nullptr || !event->mimeData()->hasUrls())
+    {
+        event->ignore();
+        return;
+    }
+
+    const QList<QUrl> urls = event->mimeData()->urls();
+    for (const QUrl &url : urls)
+    {
+        const QString strFileName = url.toLocalFile();
+        if (Playlist::IsSupportedMedia(strFileName))
+        {
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    event->ignore();
 }
 
 void Show::resizeEvent(QResizeEvent *event)
 {
-    Q_UNUSED(event);
-
-    ChangeShow();
+    QWidget::resizeEvent(event);
 }
 
 void Show::keyReleaseEvent(QKeyEvent *event)
 {
-    qDebug() << "Show::keyPressEvent:" << event->key();
     switch (event->key())
     {
     case Qt::Key_Return://全屏
-        SigFullScreen();
+        emit SigFullScreen();
+        event->accept();
+        break;
+    case Qt::Key_Escape://退出全屏
+        emit SigExitFullScreen();
+        event->accept();
         break;
     case Qt::Key_Left://后退5s
         emit SigSeekBack();
+        event->accept();
         break;
     case Qt::Key_Right://前进5s
-        qDebug() << "前进5s";
         emit SigSeekForward();
+        event->accept();
         break;
-    case Qt::Key_Up://增加10音量
+    case Qt::Key_Up://增加音量
         emit SigAddVolume();
+        event->accept();
         break;
-    case Qt::Key_Down://减少10音量
+    case Qt::Key_Down://减少音量
         emit SigSubVolume();
+        event->accept();
         break;
-    case Qt::Key_Space://减少10音量
+    case Qt::Key_Space://播放/暂停
         emit SigPlayOrPause();
+        event->accept();
         break;
 
     default:
-        QWidget::keyPressEvent(event);
+        QWidget::keyReleaseEvent(event);
         break;
     }
 }
@@ -183,17 +174,16 @@ void Show::OnPlay(QString strFile)
 {
     if (auto *pCtl = VideoCtl::GetInstance())
     {
-        pCtl->StartPlay(strFile, ui->label->winId());
+        pCtl->StartPlay(strFile);
     }
 }
 
 void Show::OnStopFinished()
 {
-    m_nLastFrameWidth = 0;
-    m_nLastFrameHeight = 0;
-    ChangeShow();
-    ui->label->setUpdatesEnabled(true);
-    ui->label->update();
+    if (m_pGLWidget)
+    {
+        m_pGLWidget->Clear();
+    }
 }
 
 
@@ -247,19 +237,22 @@ bool Show::ConnectSignalSlots()
 
 void Show::dropEvent(QDropEvent *event)
 {
-    QList<QUrl> urls = event->mimeData()->urls();
-    if(urls.isEmpty())
+    if (event == nullptr || event->mimeData() == nullptr || !event->mimeData()->hasUrls())
     {
+        event->ignore();
         return;
     }
 
-    for(QUrl url: urls)
+    const QList<QUrl> urls = event->mimeData()->urls();
+    for (const QUrl &url : urls)
     {
-        QString strFileName = url.toLocalFile();
-        qDebug() << strFileName;
-        emit SigOpenFile(strFileName);
-        break;
+        const QString strFileName = url.toLocalFile();
+        if (Playlist::IsSupportedMedia(strFileName))
+        {
+            event->acceptProposedAction();
+            emit SigOpenFile(strFileName);
+            return;
+        }
     }
-
-	//emit SigPlay(urls.first().toLocalFile());
+    event->ignore();
 }

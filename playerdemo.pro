@@ -1,7 +1,7 @@
 TEMPLATE = app
 TARGET = playerdemo
 DESTDIR = $$PWD/bin
-QT += core gui widgets
+QT += core gui widgets opengl openglwidgets
 
 # 在 build/ 中运行 qmake，生成的表单和编译中间文件随构建目录存放。
 CONFIG += no_include_pwd
@@ -68,6 +68,7 @@ HEADERS += src/common/customthread.h \
     src/playback/queues.h \
     src/playback/state.h \
     src/playback/videoctl.h \
+    src/playback/videoframe.h \
     src/ui/dialogs/about.h \
     src/ui/dialogs/settingwid.h \
     src/ui/mainwid.h \
@@ -76,7 +77,8 @@ HEADERS += src/common/customthread.h \
     src/ui/widgets/ctrlbar.h \
     src/ui/widgets/customslider.h \
     src/ui/widgets/show.h \
-    src/ui/widgets/title.h
+    src/ui/widgets/title.h \
+    src/ui/widgets/videoglwidget.h
 
 SOURCES += src/main.cpp \
     src/common/customthread.cpp \
@@ -96,7 +98,8 @@ SOURCES += src/main.cpp \
     src/ui/widgets/ctrlbar.cpp \
     src/ui/widgets/customslider.cpp \
     src/ui/widgets/show.cpp \
-    src/ui/widgets/title.cpp
+    src/ui/widgets/title.cpp \
+    src/ui/widgets/videoglwidget.cpp
 
 FORMS += src/ui/dialogs/about.ui \
     src/ui/dialogs/settingwid.ui \

@@ -14,6 +14,7 @@
 #include "state.h"
 
 #include <cmath>
+#include <mutex>
 
 #include <SDL2/SDL.h>
 
@@ -35,11 +36,8 @@ QObject(parent),
 m_bInited(false),
 m_bPlayLoop(false),
 m_CurStream(nullptr),
-screen_width(0),
-screen_height(0),
+audio_dev(0),
 startup_volume(av_clip(SDL_MIX_MAXVOLUME * 30 / 100, 0, SDL_MIX_MAXVOLUME)),
-renderer(nullptr),
-window(nullptr),
 m_nFrameW(0),
 m_nFrameH(0)
 {
@@ -55,24 +53,29 @@ bool VideoCtl::Init()
         return true;
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER))
+    // 仅初始化 SDL 音频与定时器子系统，视频渲染改由 Qt QOpenGLWidget 在主线程完成。
+    if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_TIMER))
     {
         av_log(NULL, AV_LOG_FATAL, "Could not initialize SDL - %s\n", SDL_GetError());
-        av_log(NULL, AV_LOG_FATAL, "(Did you set the DISPLAY variable?)\n");
         return false;
     }
-    SDL_EventState(SDL_SYSWMEVENT, SDL_IGNORE);
-    SDL_EventState(SDL_USEREVENT, SDL_IGNORE);
 
     m_bInited = true;
 
     return true;
 }
 
-VideoCtl *VideoCtl::m_pInstance = new VideoCtl();
+VideoCtl *VideoCtl::m_pInstance = nullptr;
+
+static std::mutex g_videoctl_instance_mutex;
 
 VideoCtl *VideoCtl::GetInstance()
 {
+    std::lock_guard<std::mutex> lock(g_videoctl_instance_mutex);
+    if (!m_pInstance)
+    {
+        m_pInstance = new VideoCtl();
+    }
     if (false == m_pInstance->Init())
     {
         return nullptr;
@@ -82,11 +85,18 @@ VideoCtl *VideoCtl::GetInstance()
 
 void VideoCtl::Shutdown()
 {
-    if (!m_pInstance)
+    VideoCtl *instance = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_videoctl_instance_mutex);
+        instance = m_pInstance;
+        m_pInstance = nullptr;
+    }
+    if (!instance)
         return;
-    m_pInstance->m_bPlayLoop = false;
-    if (m_pInstance->m_tPlayLoopThread.joinable())
-        m_pInstance->m_tPlayLoopThread.join();
+    instance->m_bPlayLoop = false;
+    if (instance->m_tPlayLoopThread.joinable())
+        instance->m_tPlayLoopThread.join();
+    delete instance;
 }
 
 VideoCtl::~VideoCtl()
@@ -97,16 +107,34 @@ VideoCtl::~VideoCtl()
 
     avformat_network_deinit();
 
-    SDL_Quit();
+    if (m_bInited)
+    {
+        SDL_Quit();
+        m_bInited = false;
+    }
 }
 
-bool VideoCtl::StartPlay(QString strFileName, WId widPlayWid)
+void VideoCtl::ClearFrameCallback()
+{
+    std::lock_guard<std::mutex> lock(g_videoctl_instance_mutex);
+    if (m_pInstance)
+    {
+        m_pInstance->SetFrameCallback(nullptr);
+    }
+}
+
+void VideoCtl::SetFrameCallback(FrameCallback callback)
+{
+    std::lock_guard<std::mutex> lock(m_frameCallbackMutex);
+    m_frameCallback = std::move(callback);
+}
+
+bool VideoCtl::StartPlay(QString strFileName)
 {
     m_bPlayLoop = false;
     if (m_tPlayLoopThread.joinable())
         m_tPlayLoopThread.join();
 
-    play_wid = widPlayWid;
     m_nFrameW = 0;
     m_nFrameH = 0;
     emit SigStartPlay(strFileName);
@@ -137,89 +165,21 @@ void VideoCtl::do_exit(VideoState *is)
     }
     if (is)
         stream_close(is);
-    if (renderer)
-    {
-        SDL_DestroyRenderer(renderer);
-        renderer = nullptr;
-    }
-
-    if (window)
-    {
-        //释放 SDL 对原生窗口的包装，Qt 仍拥有窗口。
-        SDL_DestroyWindow(window);
-        window = nullptr;
-    }
 
     emit SigStopFinished();
 }
 
-void VideoCtl::refresh_loop_wait_event(VideoState *is, SDL_Event *event) {
-    double remaining_time = 0.0;
-    SDL_PumpEvents();
-    while (!SDL_PeepEvents(event, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) && m_bPlayLoop)
-    {
-        if (remaining_time > 0.0)
-            av_usleep((int64_t)(remaining_time * 1000000.0));
-        remaining_time = REFRESH_RATE;
-        if (!is->paused || is->force_refresh)
-            video_refresh(is, &remaining_time);
-        SDL_PumpEvents();
-    }
-}
-
-//播放控制循环
+//播放刷新循环（不再调用 SDL_PumpEvents，彻底避免与 Qt 主事件循环冲突）
 void VideoCtl::LoopThread(VideoState *cur_stream)
 {
+    double remaining_time = 0.0;
     while (m_bPlayLoop)
     {
-        SDL_Event event{};
-        refresh_loop_wait_event(cur_stream, &event);
-        if (!m_bPlayLoop)
-            break;
-
-        switch (event.type) {
-        case SDL_KEYDOWN:
-            if (!cur_stream->streams_ready)
-                break;
-            switch (event.key.keysym.sym) {
-            case SDLK_s: // S: Step to next frame
-                step_to_next_frame(cur_stream);
-                break;
-            case SDLK_a:
-                stream_cycle_channel(cur_stream, AVMEDIA_TYPE_AUDIO);
-                break;
-            case SDLK_v:
-                stream_cycle_channel(cur_stream, AVMEDIA_TYPE_VIDEO);
-                break;
-            case SDLK_c:
-                stream_cycle_channel(cur_stream, AVMEDIA_TYPE_VIDEO);
-                stream_cycle_channel(cur_stream, AVMEDIA_TYPE_AUDIO);
-                stream_cycle_channel(cur_stream, AVMEDIA_TYPE_SUBTITLE);
-                break;
-            case SDLK_t:
-                stream_cycle_channel(cur_stream, AVMEDIA_TYPE_SUBTITLE);
-                break;
-
-            default:
-                break;
-            }
-            break;
-        case SDL_WINDOWEVENT:
-            //窗口大小改变事件
-            switch (event.window.event) {
-            case SDL_WINDOWEVENT_RESIZED:
-                screen_width = cur_stream->width = event.window.data1;
-                screen_height = cur_stream->height = event.window.data2;
-            case SDL_WINDOWEVENT_EXPOSED:
-                cur_stream->force_refresh = 1;
-            }
-            break;
-        case SDL_QUIT:
-            m_bPlayLoop = false;
-            break;
-        default:
-            break;
-        }
+        if (remaining_time > 0.0)
+            av_usleep(static_cast<int64_t>(remaining_time * 1000000.0));
+        remaining_time = REFRESH_RATE;
+        if (!cur_stream->paused.load() || cur_stream->force_refresh.load())
+            video_refresh(cur_stream, &remaining_time);
     }
 
     do_exit(cur_stream);
@@ -228,11 +188,12 @@ void VideoCtl::LoopThread(VideoState *cur_stream)
 /* seek in the stream */
 void VideoCtl::stream_seek(VideoState *is, int64_t pos, int64_t rel)
 {
-    if (!is->seek_req) {
+    std::lock_guard<std::mutex> lock(is->seek_mutex);
+    if (!is->seek_req.load()) {
         is->seek_pos = pos;
         is->seek_rel = rel;
         is->seek_flags &= ~AVSEEK_FLAG_BYTE;
-        is->seek_req = 1;
+        is->seek_req.store(1);
         SDL_CondSignal(is->continue_read_thread);
     }
 }
@@ -240,29 +201,49 @@ void VideoCtl::stream_seek(VideoState *is, int64_t pos, int64_t rel)
 /* pause or resume the video */
 void VideoCtl::stream_toggle_pause(VideoState *is)
 {
-    if (is->paused) {
-        is->frame_timer += av_gettime_relative() / 1000000.0 - is->vidclk.last_updated;
-        if (is->read_pause_return != AVERROR(ENOSYS)) {
-            is->vidclk.paused = 0;
+    std::lock_guard<std::mutex> lock(is->pause_mutex);
+    const int currently_paused = is->paused.load();
+    if (currently_paused) {
+        double vid_last_updated = 0.0;
+        {
+            std::lock_guard<std::mutex> vid_lock(is->vidclk.mutex);
+            vid_last_updated = is->vidclk.last_updated;
+            if (is->read_pause_return != AVERROR(ENOSYS)) {
+                is->vidclk.paused = 0;
+            }
         }
-        set_clock(&is->vidclk, get_clock(&is->vidclk), is->vidclk.serial);
+        is->frame_timer += av_gettime_relative() / 1000000.0 - vid_last_updated;
+        set_clock(&is->vidclk, get_clock(&is->vidclk), is->vidclk.serial.load());
     }
-    set_clock(&is->extclk, get_clock(&is->extclk), is->extclk.serial);
-    is->paused = is->audclk.paused = is->vidclk.paused = is->extclk.paused = !is->paused;
+    set_clock(&is->extclk, get_clock(&is->extclk), is->extclk.serial.load());
+    const int next_paused = !currently_paused;
+    {
+        std::lock_guard<std::mutex> aud_lock(is->audclk.mutex);
+        is->audclk.paused = next_paused;
+    }
+    {
+        std::lock_guard<std::mutex> vid_lock(is->vidclk.mutex);
+        is->vidclk.paused = next_paused;
+    }
+    {
+        std::lock_guard<std::mutex> ext_lock(is->extclk.mutex);
+        is->extclk.paused = next_paused;
+    }
+    is->paused.store(next_paused);
 }
 
 void VideoCtl::toggle_pause(VideoState *is)
 {
     stream_toggle_pause(is);
-    is->step = 0;
+    is->step.store(0);
 }
 
 void VideoCtl::step_to_next_frame(VideoState *is)
 {
     /* if the stream is paused unpause it, then step */
-    if (is->paused)
+    if (is->paused.load())
         stream_toggle_pause(is);
-    is->step = 1;
+    is->step.store(1);
 }
 
 void VideoCtl::seek_chapter(VideoState *is, int incr)
@@ -313,7 +294,7 @@ void VideoCtl::OnPlayVolume(double dPercent)
     {
         return;
     }
-    m_CurStream->audio_volume = startup_volume;
+    m_CurStream->audio_volume.store(startup_volume);
 }
 
 void VideoCtl::OnSeekForward()
@@ -325,8 +306,10 @@ void VideoCtl::OnSeekForward()
     }
     double incr = 5.0;
     double pos = get_master_clock(m_CurStream);
-    if (std::isnan(pos))
+    if (std::isnan(pos)) {
+        std::lock_guard<std::mutex> seek_lock(m_CurStream->seek_mutex);
         pos = (double)m_CurStream->seek_pos / AV_TIME_BASE;
+    }
     pos += incr;
     if (m_CurStream->ic->start_time != AV_NOPTS_VALUE && pos < m_CurStream->ic->start_time / (double)AV_TIME_BASE)
         pos = m_CurStream->ic->start_time / (double)AV_TIME_BASE;
@@ -342,8 +325,10 @@ void VideoCtl::OnSeekBack()
     }
     double incr = -5.0;
     double pos = get_master_clock(m_CurStream);
-    if (std::isnan(pos))
+    if (std::isnan(pos)) {
+        std::lock_guard<std::mutex> seek_lock(m_CurStream->seek_mutex);
         pos = (double)m_CurStream->seek_pos / AV_TIME_BASE;
+    }
     pos += incr;
     if (m_CurStream->ic->start_time != AV_NOPTS_VALUE && pos < m_CurStream->ic->start_time / (double)AV_TIME_BASE)
         pos = m_CurStream->ic->start_time / (double)AV_TIME_BASE;
@@ -357,12 +342,14 @@ void VideoCtl::UpdateVolume(int sign, double step)
     {
         return;
     }
-    double volume_level = m_CurStream->audio_volume ? (20 * log(m_CurStream->audio_volume / (double)SDL_MIX_MAXVOLUME) / log(10)) : -1000.0;
+    const int cur_volume = m_CurStream->audio_volume.load();
+    double volume_level = cur_volume ? (20 * log(cur_volume / (double)SDL_MIX_MAXVOLUME) / log(10)) : -1000.0;
     int new_volume = lrint(SDL_MIX_MAXVOLUME * pow(10.0, (volume_level + sign * step) / 20.0));
-    m_CurStream->audio_volume = av_clip(m_CurStream->audio_volume == new_volume ? (m_CurStream->audio_volume + sign) : new_volume, 0, SDL_MIX_MAXVOLUME);
-    startup_volume = m_CurStream->audio_volume;
+    const int clipped_volume = av_clip(cur_volume == new_volume ? (cur_volume + sign) : new_volume, 0, SDL_MIX_MAXVOLUME);
+    m_CurStream->audio_volume.store(clipped_volume);
+    startup_volume = clipped_volume;
 
-    emit SigVideoVolume(m_CurStream->audio_volume * 1.0 / SDL_MIX_MAXVOLUME);
+    emit SigVideoVolume(clipped_volume * 1.0 / SDL_MIX_MAXVOLUME);
 }
 
 void VideoCtl::OnAddVolume()
@@ -383,7 +370,7 @@ void VideoCtl::OnPause()
         return;
     }
     toggle_pause(m_CurStream);
-    emit SigPauseStat(m_CurStream->paused);
+    emit SigPauseStat(m_CurStream->paused.load() != 0);
 }
 
 void VideoCtl::OnStop()

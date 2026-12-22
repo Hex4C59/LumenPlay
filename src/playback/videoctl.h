@@ -11,17 +11,19 @@
 #ifndef VIDEOCTL_H
 #define VIDEOCTL_H
 
+#include "videoframe.h"
+
 #include <QMutex>
 #include <QObject>
 #include <QString>
-#include <QtGui/qwindowdefs.h>
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <thread>
 
 #include <SDL2/SDL_audio.h>
-#include <SDL2/SDL_render.h>
 
 struct AudioParams;
 struct AVChannelLayout;
@@ -33,10 +35,6 @@ struct Clock;
 struct Frame;
 struct PacketQueue;
 struct VideoState;
-union SDL_Event;
-
-// Qt 调整显示区域和 SDL 绘制视频帧时共用这把锁。
-extern QMutex g_show_rect_mutex;
 
 //单例模式
 class VideoCtl : public QObject
@@ -44,18 +42,24 @@ class VideoCtl : public QObject
     Q_OBJECT
 
 public:
+    using FrameCallback = std::function<void(VideoFramePtr)>;
+
     static VideoCtl* GetInstance();
     static void Shutdown();
+    static void ClearFrameCallback();
     ~VideoCtl();
+
+    // 注册视频帧渲染回调（通常指向 VideoGLWidget::PresentFrame）
+    void SetFrameCallback(FrameCallback callback);
+
 	/**
 	* @brief	开始播放
 	*
 	* @param	strFileName 文件完整路径
-	* @param	widPlayWid 播放窗口id
 	* @return	true 成功 false 失败
 	* @note
 	*/
-	bool StartPlay(QString strFileName, WId widPlayWid);
+	bool StartPlay(QString strFileName);
 
     int audio_decode_frame(VideoState *is);
     void update_sample_display(VideoState *is, short *samples, int samples_size);
@@ -96,9 +100,8 @@ private:
 	 */
     bool Init();
 
-    // 播放控制和事件循环
+    // 播放控制和刷新循环
     void LoopThread(VideoState *CurStream);
-    void refresh_loop_wait_event(VideoState *is, SDL_Event *event);
     void do_exit(VideoState *is);
     void stream_seek(VideoState *is, int64_t pos, int64_t rel);
     void seek_chapter(VideoState *is, int incr);
@@ -122,24 +125,21 @@ private:
     int synchronize_audio(VideoState *is, int nb_samples);
     int audio_open(void* opaque, AVChannelLayout* wanted_channel_layout, int wanted_sample_rate, struct AudioParams* audio_hw_params);
 
-    // 视频、字幕解码和渲染
+    // 视频、字幕解码和帧输出
     int video_thread(void *arg);
     int subtitle_thread(void *arg);
     int get_video_frame(VideoState *is, AVFrame *frame);
     int queue_picture(VideoState *is, AVFrame *src_frame, double pts, double duration, int64_t pos, int serial);
     void video_refresh(void *opaque, double *remaining_time);
     void video_display(VideoState *is);
-    int video_open(VideoState *is);
     void video_image_display(VideoState *is);
-    int realloc_texture(SDL_Texture **texture, Uint32 new_format, int new_width, int new_height, SDL_BlendMode blendmode, int init_texture);
-    int upload_texture(SDL_Texture *tex, AVFrame *frame, struct SwsContext **img_convert_ctx);
-    void calculate_display_rect(SDL_Rect *rect, int scr_xleft, int scr_ytop, int scr_width, int scr_height, int pic_width, int pic_height, AVRational pic_sar);
 
     // 时钟和音视频同步
     double get_clock(Clock *c);
+    double get_clock_pts(Clock *c);
     void set_clock(Clock *c, double pts, int serial);
     void set_clock_speed(Clock *c, double speed);
-    void init_clock(Clock *c, int *queue_serial);
+    void init_clock(Clock *c, std::atomic<int> *queue_serial);
     int get_master_sync_type(VideoState *is);
     double get_master_clock(VideoState *is);
     void check_external_clock_speed(VideoState *is);
@@ -155,15 +155,11 @@ private:
     QMutex m_streamMutex; //保护界面操作期间播放状态的生存期
     VideoState* m_CurStream;
 
-    SDL_Window *window;
-    SDL_Renderer *renderer;
-    SDL_RendererInfo renderer_info = { 0 };
-    SDL_AudioDeviceID audio_dev;
-    WId play_wid;//播放窗口
+    std::mutex m_frameCallbackMutex;
+    FrameCallback m_frameCallback;
 
-    /* options specified by the user */
-    int screen_width;
-    int screen_height;
+    SDL_AudioDeviceID audio_dev;
+
     int startup_volume;
 
     //播放刷新循环线程

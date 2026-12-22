@@ -4,18 +4,49 @@
 
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
-
-#include <SDL2/SDL_hints.h>
 
 extern "C" {
 #include <libavutil/time.h>
 #include <libswscale/swscale.h>
 }
 
-QMutex g_show_rect_mutex;
-
 static int framedrop = -1;
+
+namespace {
+
+void CopyPlane(const uint8_t *src, int linesize, int rowBytes, int rows, std::vector<uint8_t> &dst)
+{
+    dst.resize(static_cast<size_t>(rowBytes) * static_cast<size_t>(rows));
+    for (int y = 0; y < rows; ++y) {
+        std::memcpy(dst.data() + static_cast<size_t>(y) * static_cast<size_t>(rowBytes),
+                    src + static_cast<ptrdiff_t>(y) * static_cast<ptrdiff_t>(linesize),
+                    static_cast<size_t>(rowBytes));
+    }
+}
+
+void ClearSubtitleRect(std::vector<uint8_t> &rgba, int canvasW, int canvasH, const AVSubtitleRect *rect)
+{
+    if (rgba.empty() || canvasW <= 0 || canvasH <= 0 || !rect) {
+        return;
+    }
+    const int x0 = av_clip(rect->x, 0, canvasW);
+    const int y0 = av_clip(rect->y, 0, canvasH);
+    const int w = av_clip(rect->w, 0, canvasW - x0);
+    const int h = av_clip(rect->h, 0, canvasH - y0);
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    const size_t stride = static_cast<size_t>(canvasW) * 4;
+    const size_t clearBytes = static_cast<size_t>(w) * 4;
+    for (int y = 0; y < h; ++y) {
+        std::memset(rgba.data() + static_cast<size_t>(y0 + y) * stride + static_cast<size_t>(x0) * 4,
+                    0, clearBytes);
+    }
+}
+
+} // namespace
 
 int VideoCtl::queue_picture(VideoState *is, AVFrame *src_frame, double pts, double duration, int64_t pos, int serial)
 {
@@ -224,22 +255,14 @@ void VideoCtl::video_refresh(void *opaque, double *remaining_time)
                     else
                         sp2 = NULL;
 
-                    if (sp->serial != is->subtitleq.serial
-                        || (is->vidclk.pts > (sp->pts + ((float)sp->sub.end_display_time / 1000)))
-                        || (sp2 && is->vidclk.pts > (sp2->pts + ((float)sp2->sub.start_display_time / 1000))))
+                    const double vid_pts = get_clock_pts(&is->vidclk);
+                    if (sp->serial != is->subtitleq.serial.load()
+                        || (vid_pts > (sp->pts + ((float)sp->sub.end_display_time / 1000)))
+                        || (sp2 && vid_pts > (sp2->pts + ((float)sp2->sub.start_display_time / 1000))))
                     {
                         if (sp->uploaded) {
-                            int i;
-                            for (i = 0; i < sp->sub.num_rects; i++) {
-                                AVSubtitleRect *sub_rect = sp->sub.rects[i];
-                                uint8_t *pixels;
-                                int pitch, j;
-
-                                if (!SDL_LockTexture(is->sub_texture, (SDL_Rect *)sub_rect, (void **)&pixels, &pitch)) {
-                                    for (j = 0; j < sub_rect->h; j++, pixels += pitch)
-                                        memset(pixels, 0, sub_rect->w << 2);
-                                    SDL_UnlockTexture(is->sub_texture);
-                                }
+                            for (unsigned int i = 0; i < sp->sub.num_rects; i++) {
+                                ClearSubtitleRect(is->sub_rgba, is->sub_width, is->sub_height, sp->sub.rects[i]);
                             }
                         }
                         frame_queue_next(&is->subpq);
@@ -279,244 +302,128 @@ void VideoCtl::video_refresh(void *opaque, double *remaining_time)
 /* display the current picture, if any */
 void VideoCtl::video_display(VideoState *is)
 {
-    if (!window && video_open(is) < 0) {
-        m_bPlayLoop = false;
-        return;
-    }
-    if (renderer)
-    {
-        //恰好显示控件大小在变化，则不刷新显示
-        if (g_show_rect_mutex.tryLock())
-        {
-            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-            SDL_RenderClear(renderer);
-            video_image_display(is);
-            SDL_RenderPresent(renderer);
-
-            g_show_rect_mutex.unlock();
-        }
-    }
-
+    video_image_display(is);
 }
 
-int VideoCtl::video_open(VideoState *is)
-{
-    int w, h;
-
-    w = screen_width;
-    h = screen_height;
-
-    if (!window) {
-        window = SDL_CreateWindowFrom((void *)play_wid);
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-        if (window) {
-            SDL_GetWindowSize(window, &w, &h);//初始宽高设置为显示控件宽高
-            SDL_RendererInfo info;
-            if (!renderer)
-                renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-            if (!renderer) {
-                av_log(NULL, AV_LOG_WARNING, "Failed to initialize a hardware accelerated renderer: %s\n", SDL_GetError());
-                renderer = SDL_CreateRenderer(window, -1, 0);
-            }
-            if (renderer) {
-                if (!SDL_GetRendererInfo(renderer, &info))
-                    av_log(NULL, AV_LOG_VERBOSE, "Initialized %s renderer.\n", info.name);
-            }
-        }
-    }
-    else {
-        SDL_SetWindowSize(window, w, h);
-    }
-
-    if (!window || !renderer) {
-        av_log(NULL, AV_LOG_FATAL, "SDL: could not set video mode: %s\n", SDL_GetError());
-        return -1;
-    }
-
-    is->width = w;
-    is->height = h;
-
-    return 0;
-}
-
-int VideoCtl::realloc_texture(SDL_Texture **texture, Uint32 new_format, int new_width, int new_height, SDL_BlendMode blendmode, int init_texture)
-{
-    Uint32 format;
-    int access, w, h;
-    if (SDL_QueryTexture(*texture, &format, &access, &w, &h) < 0 || new_width != w || new_height != h || new_format != format) {
-        void *pixels;
-        int pitch;
-        SDL_DestroyTexture(*texture);
-        if (!(*texture = SDL_CreateTexture(renderer, new_format, SDL_TEXTUREACCESS_STREAMING, new_width, new_height)))
-            return -1;
-        if (SDL_SetTextureBlendMode(*texture, blendmode) < 0) {
-            SDL_DestroyTexture(*texture);
-            *texture = nullptr;
-            return -1;
-        }
-        if (init_texture) {
-            if (SDL_LockTexture(*texture, NULL, &pixels, &pitch) < 0) {
-                SDL_DestroyTexture(*texture);
-                *texture = nullptr;
-                return -1;
-            }
-            memset(pixels, 0, pitch * new_height);
-            SDL_UnlockTexture(*texture);
-        }
-    }
-    return 0;
-}
-
-void VideoCtl::calculate_display_rect(SDL_Rect *rect,
-    int scr_xleft, int scr_ytop, int scr_width, int scr_height,
-    int pic_width, int pic_height, AVRational pic_sar)
-{
-    float aspect_ratio;
-    int width, height, x, y;
-
-    if (pic_sar.num == 0)
-        aspect_ratio = 0;
-    else
-        aspect_ratio = av_q2d(pic_sar);
-
-    if (aspect_ratio <= 0.0)
-        aspect_ratio = 1.0;
-    aspect_ratio *= (float)pic_width / (float)pic_height;
-
-    /* XXX: we suppose the screen has a 1.0 pixel ratio */
-    height = scr_height;
-    width = lrint(height * aspect_ratio) & ~1;
-    if (width > scr_width) {
-        width = scr_width;
-        height = lrint(width / aspect_ratio) & ~1;
-    }
-    x = (scr_width - width) / 2;
-    y = (scr_height - height) / 2;
-    rect->x = scr_xleft + x;
-    rect->y = scr_ytop + y;
-    rect->w = FFMAX(width, 1);
-    rect->h = FFMAX(height, 1);
-}
-
-int VideoCtl::upload_texture(SDL_Texture *tex, AVFrame *frame, struct SwsContext **img_convert_ctx) {
-    int ret = 0;
-    switch (frame->format) {
-    case AV_PIX_FMT_YUV420P:
-        if (frame->linesize[0] < 0 || frame->linesize[1] < 0 || frame->linesize[2] < 0) {
-            av_log(NULL, AV_LOG_ERROR, "Negative linesize is not supported for YUV.\n");
-            return -1;
-        }
-        ret = SDL_UpdateYUVTexture(tex, NULL, frame->data[0], frame->linesize[0],
-            frame->data[1], frame->linesize[1],
-            frame->data[2], frame->linesize[2]);
-        break;
-    case AV_PIX_FMT_BGRA:
-        if (frame->linesize[0] < 0) {
-            ret = SDL_UpdateTexture(tex, NULL, frame->data[0] + frame->linesize[0] * (frame->height - 1), -frame->linesize[0]);
-        }
-        else {
-            ret = SDL_UpdateTexture(tex, NULL, frame->data[0], frame->linesize[0]);
-        }
-        break;
-    default:
-        /* This should only happen if we are not using avfilter... */
-        *img_convert_ctx = sws_getCachedContext(*img_convert_ctx,
-            frame->width, frame->height, (AVPixelFormat)frame->format, frame->width, frame->height,
-            AV_PIX_FMT_BGRA, SWS_BICUBIC, NULL, NULL, NULL);
-        if (*img_convert_ctx != NULL) {
-            uint8_t *pixels[4];
-            int pitch[4];
-            if (!SDL_LockTexture(tex, NULL, (void **)pixels, pitch)) {
-                sws_scale(*img_convert_ctx, (const uint8_t * const *)frame->data, frame->linesize,
-                    0, frame->height, pixels, pitch);
-                SDL_UnlockTexture(tex);
-            }
-        }
-        else {
-            av_log(NULL, AV_LOG_FATAL, "Cannot initialize the conversion context\n");
-            ret = -1;
-        }
-        break;
-    }
-    return ret;
-}
-
-//显示视频画面
+//将当前解码帧打包为与 AVFrame 解耦的快照，交给 Qt QOpenGLWidget 在主线程渲染
 void VideoCtl::video_image_display(VideoState *is)
 {
-    Frame *vp;
+    Frame *vp = frame_queue_peek_last(&is->pictq);
+    if (!vp || !vp->frame || vp->frame->width <= 0 || vp->frame->height <= 0) {
+        return;
+    }
+
     Frame *sp = NULL;
-    SDL_Rect rect;
-
-    vp = frame_queue_peek_last(&is->pictq);
-    if (is->subtitle_st) {
-        if (frame_queue_nb_remaining(&is->subpq) > 0) {
-            sp = frame_queue_peek(&is->subpq);
-
-            if (vp->pts >= sp->pts + ((float)sp->sub.start_display_time / 1000)) {
-                if (!sp->uploaded) {
-                    uint8_t* pixels[4];
-                    int pitch[4];
-                    int i;
-                    if (!sp->width || !sp->height) {
-                        sp->width = vp->width;
-                        sp->height = vp->height;
-                    }
-                    if (realloc_texture(&is->sub_texture, SDL_PIXELFORMAT_ARGB8888, sp->width, sp->height, SDL_BLENDMODE_BLEND, 1) < 0)
-                        return;
-
-                    for (i = 0; i < sp->sub.num_rects; i++) {
-                        AVSubtitleRect *sub_rect = sp->sub.rects[i];
-
-                        sub_rect->x = av_clip(sub_rect->x, 0, sp->width);
-                        sub_rect->y = av_clip(sub_rect->y, 0, sp->height);
-                        sub_rect->w = av_clip(sub_rect->w, 0, sp->width - sub_rect->x);
-                        sub_rect->h = av_clip(sub_rect->h, 0, sp->height - sub_rect->y);
-
-                        is->sub_convert_ctx = sws_getCachedContext(is->sub_convert_ctx,
-                            sub_rect->w, sub_rect->h, AV_PIX_FMT_PAL8,
-                            sub_rect->w, sub_rect->h, AV_PIX_FMT_BGRA,
-                            0, NULL, NULL, NULL);
-                        if (!is->sub_convert_ctx) {
-                            av_log(NULL, AV_LOG_FATAL, "Cannot initialize the conversion context\n");
-                            return;
-                        }
-                        if (!SDL_LockTexture(is->sub_texture, (SDL_Rect *)sub_rect, (void **)pixels, pitch)) {
-                            sws_scale(is->sub_convert_ctx, (const uint8_t * const *)sub_rect->data, sub_rect->linesize,
-                                0, sub_rect->h, pixels, pitch);
-                            SDL_UnlockTexture(is->sub_texture);
-                        }
-                    }
-                    sp->uploaded = 1;
+    if (is->subtitle_st && frame_queue_nb_remaining(&is->subpq) > 0) {
+        sp = frame_queue_peek(&is->subpq);
+        if (vp->pts >= sp->pts + ((float)sp->sub.start_display_time / 1000)) {
+            if (!sp->uploaded) {
+                if (!sp->width || !sp->height) {
+                    sp->width = vp->width;
+                    sp->height = vp->height;
                 }
+                if (is->sub_width != sp->width || is->sub_height != sp->height ||
+                    is->sub_rgba.size() != static_cast<size_t>(sp->width) * static_cast<size_t>(sp->height) * 4) {
+                    is->sub_width = sp->width;
+                    is->sub_height = sp->height;
+                    is->sub_rgba.assign(static_cast<size_t>(sp->width) * static_cast<size_t>(sp->height) * 4, 0);
+                }
+
+                for (unsigned int i = 0; i < sp->sub.num_rects; i++) {
+                    AVSubtitleRect *sub_rect = sp->sub.rects[i];
+                    sub_rect->x = av_clip(sub_rect->x, 0, sp->width);
+                    sub_rect->y = av_clip(sub_rect->y, 0, sp->height);
+                    sub_rect->w = av_clip(sub_rect->w, 0, sp->width - sub_rect->x);
+                    sub_rect->h = av_clip(sub_rect->h, 0, sp->height - sub_rect->y);
+                    if (sub_rect->w <= 0 || sub_rect->h <= 0) {
+                        continue;
+                    }
+
+                    is->sub_convert_ctx = sws_getCachedContext(is->sub_convert_ctx,
+                        sub_rect->w, sub_rect->h, AV_PIX_FMT_PAL8,
+                        sub_rect->w, sub_rect->h, AV_PIX_FMT_RGBA,
+                        0, NULL, NULL, NULL);
+                    if (!is->sub_convert_ctx) {
+                        av_log(NULL, AV_LOG_FATAL, "Cannot initialize the subtitle conversion context\n");
+                        break;
+                    }
+                    uint8_t *dstData[4] = {
+                        is->sub_rgba.data() + (static_cast<size_t>(sub_rect->y) * static_cast<size_t>(sp->width) + static_cast<size_t>(sub_rect->x)) * 4,
+                        nullptr, nullptr, nullptr
+                    };
+                    int dstLinesize[4] = { sp->width * 4, 0, 0, 0 };
+                    sws_scale(is->sub_convert_ctx, (const uint8_t * const *)sub_rect->data, sub_rect->linesize,
+                        0, sub_rect->h, dstData, dstLinesize);
+                }
+                sp->uploaded = 1;
             }
-            else
-                sp = NULL;
+        }
+        else {
+            sp = NULL;
         }
     }
 
-    calculate_display_rect(&rect, is->xleft, is->ytop, is->width, is->height, vp->width, vp->height, vp->sar);
+    auto out = std::make_shared<VideoFrameData>();
+    AVFrame *f = vp->frame;
+    out->width = f->width;
+    out->height = f->height;
+    out->sarNum = vp->sar.num;
+    out->sarDen = vp->sar.den > 0 ? vp->sar.den : 1;
+    out->flipV = false;
+    out->fullRange = (f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG);
+    out->bt709 = (f->colorspace == AVCOL_SPC_BT709 ||
+                  (f->colorspace == AVCOL_SPC_UNSPECIFIED && f->height >= 720));
 
-    if (!vp->uploaded) {
-        int sdl_pix_fmt = vp->frame->format == AV_PIX_FMT_YUV420P ? SDL_PIXELFORMAT_YV12 : SDL_PIXELFORMAT_ARGB8888;
-        if (realloc_texture(&is->vid_texture, sdl_pix_fmt, vp->frame->width, vp->frame->height, SDL_BLENDMODE_NONE, 0) < 0)
+    if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) {
+        const int uvW = (f->width + 1) / 2;
+        const int uvH = (f->height + 1) / 2;
+        out->format = VideoFrameData::PixelFormat::YUV420P;
+        CopyPlane(f->data[0], f->linesize[0], f->width, f->height, out->plane0);
+        CopyPlane(f->data[1], f->linesize[1], uvW, uvH, out->plane1);
+        CopyPlane(f->data[2], f->linesize[2], uvW, uvH, out->plane2);
+    }
+    else if (f->format == AV_PIX_FMT_NV12) {
+        const int uvW = (f->width + 1) / 2;
+        const int uvH = (f->height + 1) / 2;
+        out->format = VideoFrameData::PixelFormat::NV12;
+        CopyPlane(f->data[0], f->linesize[0], f->width, f->height, out->plane0);
+        CopyPlane(f->data[1], f->linesize[1], uvW * 2, uvH, out->plane1);
+    }
+    else {
+        out->format = VideoFrameData::PixelFormat::RGBA;
+        is->img_convert_ctx = sws_getCachedContext(is->img_convert_ctx,
+            f->width, f->height, static_cast<AVPixelFormat>(f->format),
+            f->width, f->height, AV_PIX_FMT_RGBA,
+            SWS_BICUBIC, NULL, NULL, NULL);
+        if (!is->img_convert_ctx) {
+            av_log(NULL, AV_LOG_FATAL, "Cannot initialize the conversion context\n");
             return;
-        if (upload_texture(is->vid_texture, vp->frame, &is->img_convert_ctx) < 0)
-            return;
-        vp->uploaded = 1;
-        vp->flip_v = vp->frame->linesize[0] < 0;
-
-        //通知宽高变化
-        if (m_nFrameW != vp->frame->width || m_nFrameH != vp->frame->height)
-        {
-            m_nFrameW = vp->frame->width;
-            m_nFrameH = vp->frame->height;
-            emit SigFrameDimensionsChanged(m_nFrameW, m_nFrameH);
         }
+        out->plane0.resize(static_cast<size_t>(f->width) * static_cast<size_t>(f->height) * 4);
+        uint8_t *dstData[4] = { out->plane0.data(), nullptr, nullptr, nullptr };
+        int dstLinesize[4] = { f->width * 4, 0, 0, 0 };
+        sws_scale(is->img_convert_ctx, (const uint8_t * const *)f->data, f->linesize,
+            0, f->height, dstData, dstLinesize);
     }
 
-    SDL_RenderCopyEx(renderer, is->vid_texture, NULL, &rect, 0, NULL, (SDL_RendererFlip)(vp->flip_v ? SDL_FLIP_VERTICAL : 0));
-    if (sp) {
-        SDL_RenderCopy(renderer, is->sub_texture, NULL, &rect);
+    if (sp && !is->sub_rgba.empty() && is->sub_width > 0 && is->sub_height > 0) {
+        out->subWidth = is->sub_width;
+        out->subHeight = is->sub_height;
+        out->subRgba = is->sub_rgba;
+    }
+
+    if (m_nFrameW != f->width || m_nFrameH != f->height) {
+        m_nFrameW = f->width;
+        m_nFrameH = f->height;
+        emit SigFrameDimensionsChanged(m_nFrameW, m_nFrameH);
+    }
+
+    FrameCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(m_frameCallbackMutex);
+        cb = m_frameCallback;
+    }
+    if (cb) {
+        cb(std::move(out));
     }
 }
