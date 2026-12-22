@@ -11,6 +11,7 @@
 #ifndef CTRLBAR_H
 #define CTRLBAR_H
 
+#include <QTimer>
 #include <QWidget>
 
 namespace Ui {
@@ -40,7 +41,9 @@ public:
     void OnStopFinished();
 private:
     void OnPlaySliderValueChanged();
+    void OnPlaySliderReleased();
     void OnVolumeSliderValueChanged();
+    void SavePendingVolume();
 private slots:
     void on_PlayOrPauseBtn_clicked();
     void on_VolumeBtn_clicked();
@@ -70,6 +73,9 @@ private:
 
     int m_nTotalPlaySeconds;
     double m_dLastVolumePercent;
+    double m_dPendingVolumePercent;
+    bool m_bMuted;
+    QTimer m_volumeSaveTimer;
 };
 
 #endif // CTRLBAR_H

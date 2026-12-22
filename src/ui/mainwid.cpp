@@ -75,7 +75,6 @@ MainWid::MainWid(QMainWindow *parent) :
 
     m_bFullScreenPlay = false;
 
-    m_stCtrlBarAnimationTimer.setInterval(2000);
     m_stFullscreenMouseDetectTimer.setInterval(FULLSCREEN_MOUSE_DETECT_TIME);
 
     
@@ -188,6 +187,7 @@ bool MainWid::ConnectSignalSlots()
 
 	connect(ui->ShowWid, &Show::SigOpenFile, &m_stPlaylist, &Playlist::OnAddFileAndPlay);
     connect(ui->ShowWid, &Show::SigFullScreen, this, &MainWid::OnFullScreenPlay);
+    connect(ui->ShowWid, &Show::SigExitFullScreen, this, &MainWid::OnExitFullScreen);
     connect(ui->ShowWid, &Show::SigPlayOrPause, VideoCtl::GetInstance(), &VideoCtl::OnPause);
     connect(ui->ShowWid, &Show::SigStop, VideoCtl::GetInstance(), &VideoCtl::OnStop);
     connect(ui->ShowWid, &Show::SigShowMenu, this, &MainWid::OnShowMenu);
@@ -228,10 +228,10 @@ bool MainWid::ConnectSignalSlots()
     connect(VideoCtl::GetInstance(), &VideoCtl::SigStopFinished, &m_stTitle, &Title::OnStopFinished, Qt::QueuedConnection);
     connect(VideoCtl::GetInstance(), &VideoCtl::SigStartPlay, &m_stTitle, &Title::OnPlay, Qt::QueuedConnection);
 
-    connect(&m_stCtrlBarAnimationTimer, &QTimer::timeout, this, &MainWid::OnCtrlBarAnimationTimeOut);
-
     connect(&m_stFullscreenMouseDetectTimer, &QTimer::timeout, this, &MainWid::OnFullscreenMouseDetectTimeOut);
 
+    stCtrlBarHideTimer.setSingleShot(true);
+    connect(&stCtrlBarHideTimer, &QTimer::timeout, this, &MainWid::OnCtrlBarHideTimeOut);
 
     connect(&m_stActFullscreen, &QAction::triggered, this, &MainWid::OnFullScreenPlay);
     
@@ -243,38 +243,41 @@ bool MainWid::ConnectSignalSlots()
 
 void MainWid::keyReleaseEvent(QKeyEvent *event)
 {
-// 	    // 是否按下Ctrl键      特殊按键
-//     if(event->modifiers() == Qt::ControlModifier){
-//         // 是否按下M键    普通按键  类似
-//         if(event->key() == Qt::Key_M)
-//             ···
-//     }
-    qDebug() << "MainWid::keyPressEvent:" << event->key();
-	switch (event->key())
-	{
-	case Qt::Key_Return://全屏
+    switch (event->key())
+    {
+    case Qt::Key_Return://全屏
         OnFullScreenPlay();
-		break;
+        event->accept();
+        break;
+    case Qt::Key_Escape://退出全屏
+        OnExitFullScreen();
+        event->accept();
+        break;
     case Qt::Key_Left://后退5s
         emit SigSeekBack();
+        event->accept();
         break;
     case Qt::Key_Right://前进5s
-        qDebug() << "前进5s";
         emit SigSeekForward();
+        event->accept();
         break;
-    case Qt::Key_Up://增加10音量
+    case Qt::Key_Up://增加音量
         emit SigAddVolume();
+        event->accept();
         break;
-    case Qt::Key_Down://减少10音量
+    case Qt::Key_Down://减少音量
         emit SigSubVolume();
+        event->accept();
         break;
-    case Qt::Key_Space://减少10音量
+    case Qt::Key_Space://播放/暂停
         emit SigPlayOrPause();
+        event->accept();
         break;
-        
-	default:
-		break;
-	}
+
+    default:
+        QMainWindow::keyReleaseEvent(event);
+        break;
+    }
 }
 
 
@@ -316,7 +319,6 @@ void MainWid::contextMenuEvent(QContextMenuEvent* event)
 
 void MainWid::closeEvent(QCloseEvent *event)
 {
-    m_stCtrlBarAnimationTimer.stop();
     m_stFullscreenMouseDetectTimer.stop();
     stCtrlBarHideTimer.stop();
     VideoCtl::Shutdown();
@@ -409,9 +411,10 @@ void MainWid::OnFullScreenPlay()
 
         QRect stScreenRect = pStCurScreen->geometry();
         int nCtrlBarHeight = ui->CtrlBarWid->height();
-        int nX = ui->ShowWid->x();
-        m_stCtrlBarAnimationShow = QRect(nX, stScreenRect.height() - nCtrlBarHeight, stScreenRect.width(), nCtrlBarHeight);
-        m_stCtrlBarAnimationHide = QRect(nX, stScreenRect.height(), stScreenRect.width(), nCtrlBarHeight);
+        int nX = stScreenRect.x();
+        int nBottom = stScreenRect.y() + stScreenRect.height();
+        m_stCtrlBarAnimationShow = QRect(nX, nBottom - nCtrlBarHeight, stScreenRect.width(), nCtrlBarHeight);
+        m_stCtrlBarAnimationHide = QRect(nX, nBottom, stScreenRect.width(), nCtrlBarHeight);
 
         m_stCtrlbarAnimationShow->setStartValue(m_stCtrlBarAnimationHide);
         m_stCtrlbarAnimationShow->setEndValue(m_stCtrlBarAnimationShow);
@@ -452,13 +455,17 @@ void MainWid::OnFullScreenPlay()
         ui->PlaylistWid->show();
 
         m_stFullscreenMouseDetectTimer.stop();
+        stCtrlBarHideTimer.stop();
         this->setFocus();
     }
 }
 
-void MainWid::OnCtrlBarAnimationTimeOut()
+void MainWid::OnExitFullScreen()
 {
-    QApplication::setOverrideCursor(Qt::BlankCursor);
+    if (m_bFullScreenPlay)
+    {
+        OnFullScreenPlay();
+    }
 }
 
 void MainWid::OnFullscreenMouseDetectTimeOut()
@@ -492,7 +499,7 @@ void MainWid::OnFullscreenMouseDetectTimeOut()
             {
                 //需要隐藏
                 m_bFullscreenCtrlBarShow = false;
-                stCtrlBarHideTimer.singleShot(2000, this, &MainWid::OnCtrlBarHideTimeOut);
+                stCtrlBarHideTimer.start(2000);
             }
 
         }

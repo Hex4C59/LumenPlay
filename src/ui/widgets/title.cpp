@@ -87,13 +87,6 @@ bool Title::InitUi()
     GlobalHelper::SetIcon(ui->FullScreenBtn, 9, QChar(0xf065));
     GlobalHelper::SetIcon(ui->OpenFileBtn, 12, QChar(0xf07c));
     
-    //ui->LogoLab->setToolTip("显示主菜单");
-
-    if (about.Init() == false)
-    {
-        return false;
-    }
-
     return true;
 }
 
@@ -126,7 +119,8 @@ void Title::mouseDoubleClickEvent(QMouseEvent *event)
 
 void Title::resizeEvent(QResizeEvent *event)
 {
-    //ChangeMovieNameShow();
+    QWidget::resizeEvent(event);
+    ChangeMovieNameShow();
 }
 
 void Title::contextMenuEvent(QContextMenuEvent* event)
@@ -173,16 +167,16 @@ void Title::OnChangeMaxBtnStyle(bool bIfMax)
 
 void Title::OnPlay(QString strMovieName)
 {
-    qDebug() << "Title::OnPlay";
     QFileInfo fileInfo(strMovieName);
     m_strMovieName = fileInfo.fileName();
-    ui->MovieNameLab->setText(m_strMovieName);
-    //ChangeMovieNameShow();
+    ui->MovieNameLab->setToolTip(m_strMovieName);
+    ChangeMovieNameShow();
 }
 
 void Title::OnStopFinished()
 {
-    qDebug() << "Title::OnStopFinished";
+    m_strMovieName.clear();
     ui->MovieNameLab->clear();
+    ui->MovieNameLab->setToolTip(QString());
 }
 

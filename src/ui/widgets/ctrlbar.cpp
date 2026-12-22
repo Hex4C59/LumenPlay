@@ -26,17 +26,24 @@ static QTime PlaybackTime(int nSeconds)
 CtrlBar::CtrlBar(QWidget *parent) :
     QWidget(parent),
     ui(new Ui::CtrlBar),
-    m_nTotalPlaySeconds(0)
+    m_nTotalPlaySeconds(0),
+    m_dLastVolumePercent(0.3),
+    m_dPendingVolumePercent(0.3),
+    m_bMuted(false)
 {
     ui->setupUi(this);
     ui->PlaySlider->setEnabled(false);
-
-    m_dLastVolumePercent = 1.0;
-
+    m_volumeSaveTimer.setSingleShot(true);
+    m_volumeSaveTimer.setInterval(300);
 }
 
 CtrlBar::~CtrlBar()
 {
+    if (m_volumeSaveTimer.isActive())
+    {
+        m_volumeSaveTimer.stop();
+        SavePendingVolume();
+    }
     delete ui;
 }
 
@@ -82,9 +89,11 @@ bool CtrlBar::ConnectSignalSlots()
 
     connect(ui->PlaylistCtrlBtn, &QPushButton::clicked, this, &CtrlBar::SigShowOrHidePlaylist);
     connect(ui->PlaySlider, &CustomSlider::SigCustomSliderValueChanged, this, &CtrlBar::OnPlaySliderValueChanged);
+    connect(ui->PlaySlider, &CustomSlider::SigCustomSliderReleased, this, &CtrlBar::OnPlaySliderReleased);
     connect(ui->VolumeSlider, &CustomSlider::SigCustomSliderValueChanged, this, &CtrlBar::OnVolumeSliderValueChanged);
     connect(ui->BackwardBtn, &QPushButton::clicked, this, &CtrlBar::SigBackwardPlay);
     connect(ui->ForwardBtn, &QPushButton::clicked, this, &CtrlBar::SigForwardPlay);
+    connect(&m_volumeSaveTimer, &QTimer::timeout, this, &CtrlBar::SavePendingVolume);
 
     return true;
 }
@@ -98,6 +107,11 @@ void CtrlBar::OnVideoTotalSeconds(int nSeconds)
 
 void CtrlBar::OnVideoPlaySeconds(int nSeconds)
 {
+    //用户正在拖拽进度条时，避免后台播放进度把滑块拉回旧位置
+    if (ui->PlaySlider->isPressed())
+    {
+        return;
+    }
     nSeconds = qMax(0, nSeconds);
     if (m_nTotalPlaySeconds > 0)
     {
@@ -109,19 +123,25 @@ void CtrlBar::OnVideoPlaySeconds(int nSeconds)
 
 void CtrlBar::OnVideopVolume(double dPercent)
 {
-    ui->VolumeSlider->setValue(dPercent * CustomSlider::MaxValue);
-    m_dLastVolumePercent = dPercent;
+    dPercent = qBound(0.0, dPercent, 1.0);
+    ui->VolumeSlider->setValue(qRound(dPercent * CustomSlider::MaxValue));
 
-    if (m_dLastVolumePercent == 0)
+    if (dPercent <= 0.0)
     {
+        m_bMuted = true;
         GlobalHelper::SetIcon(ui->VolumeBtn, 12, QChar(0xf026));
+        ui->VolumeBtn->setToolTip("取消静音");
     }
     else
     {
+        m_bMuted = false;
+        m_dLastVolumePercent = dPercent;
         GlobalHelper::SetIcon(ui->VolumeBtn, 12, QChar(0xf028));
+        ui->VolumeBtn->setToolTip("静音");
     }
 
-    GlobalHelper::SavePlayVolume(dPercent);
+    m_dPendingVolumePercent = dPercent;
+    m_volumeSaveTimer.start();
 }
 
 void CtrlBar::OnPauseStat(bool bPaused)
@@ -150,7 +170,23 @@ void CtrlBar::OnStopFinished()
 
 void CtrlBar::OnPlaySliderValueChanged()
 {
-    double dPercent = ui->PlaySlider->value()*1.0 / ui->PlaySlider->maximum();
+    if (m_nTotalPlaySeconds <= 0 || ui->PlaySlider->maximum() <= 0)
+    {
+        return;
+    }
+    //拖动过程中只实时预览时间，松开后再真正触发 Seek
+    const double dPercent = ui->PlaySlider->value() * 1.0 / ui->PlaySlider->maximum();
+    const int previewSeconds = qRound(dPercent * m_nTotalPlaySeconds);
+    ui->VideoPlayTimeTimeEdit->setTime(PlaybackTime(previewSeconds));
+}
+
+void CtrlBar::OnPlaySliderReleased()
+{
+    if (ui->PlaySlider->maximum() <= 0)
+    {
+        return;
+    }
+    const double dPercent = ui->PlaySlider->value() * 1.0 / ui->PlaySlider->maximum();
     emit SigPlaySeek(dPercent);
     qDebug() << dPercent;
 }
@@ -163,6 +199,12 @@ void CtrlBar::OnVolumeSliderValueChanged()
     OnVideopVolume(dPercent);
 }
 
+void CtrlBar::SavePendingVolume()
+{
+    double dPercent = m_dPendingVolumePercent;
+    GlobalHelper::SavePlayVolume(dPercent);
+}
+
 void CtrlBar::on_PlayOrPauseBtn_clicked()
 {
     emit SigPlayOrPause();
@@ -170,19 +212,17 @@ void CtrlBar::on_PlayOrPauseBtn_clicked()
 
 void CtrlBar::on_VolumeBtn_clicked()
 {
-    if (ui->VolumeBtn->text() == QChar(0xf028))
+    if (!m_bMuted)
     {
-        GlobalHelper::SetIcon(ui->VolumeBtn, 12, QChar(0xf026));
-        ui->VolumeSlider->setValue(0);
-        emit SigPlayVolume(0);
+        emit SigPlayVolume(0.0);
+        OnVideopVolume(0.0);
     }
     else
     {
-        GlobalHelper::SetIcon(ui->VolumeBtn, 12, QChar(0xf028));
-        ui->VolumeSlider->setValue(m_dLastVolumePercent * CustomSlider::MaxValue);
-        emit SigPlayVolume(m_dLastVolumePercent);
+        const double dRestoreVolume = (m_dLastVolumePercent > 0.0) ? m_dLastVolumePercent : 0.3;
+        emit SigPlayVolume(dRestoreVolume);
+        OnVideopVolume(dRestoreVolume);
     }
-
 }
 
 void CtrlBar::on_StopBtn_clicked()

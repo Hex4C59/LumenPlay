@@ -18,7 +18,6 @@
 #include <QAction>
 #include <QContextMenuEvent>
 
-#include "ui/dialogs/about.h"
 
 namespace Ui {
 class Title;
@@ -75,8 +74,6 @@ private:
 
     QMenu m_stMenu;
     QActionGroup m_stActionGroup;
-
-    About about;
 };
 
 #endif // MAINWIDTITLE_H

@@ -87,8 +87,8 @@ private:
     * @brief	全屏播放
     */
     void OnFullScreenPlay();
+    void OnExitFullScreen();
 
-    void OnCtrlBarAnimationTimeOut();
     void OnFullscreenMouseDetectTimeOut();
 
     void OnCtrlBarHideTimeOut();
@@ -134,7 +134,6 @@ private:
     QRect m_stCtrlBarAnimationShow;//控制面板显示区域
     QRect m_stCtrlBarAnimationHide;//控制面板隐藏区域
 
-    QTimer m_stCtrlBarAnimationTimer;
     QTimer m_stFullscreenMouseDetectTimer;//全屏时鼠标位置监测时钟
     bool m_bFullscreenCtrlBarShow;
     QTimer stCtrlBarHideTimer;
