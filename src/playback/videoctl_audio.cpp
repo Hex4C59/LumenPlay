@@ -250,6 +250,10 @@ static void sdl_audio_callback(void *opaque, Uint8 *stream, int len)
     int audio_size, len1;
 
     VideoCtl *pVideoCtl = VideoCtl::GetInstance();
+    if (!pVideoCtl) {
+        memset(stream, 0, len);
+        return;
+    }
 
     is->audio_callback_time = av_gettime_relative();
 
@@ -269,12 +273,13 @@ static void sdl_audio_callback(void *opaque, Uint8 *stream, int len)
         len1 = is->audio_buf_size - is->audio_buf_index;
         if (len1 > len)
             len1 = len;
-        if (is->audio_buf && is->audio_volume == SDL_MIX_MAXVOLUME)
+        const int volume = is->audio_volume.load();
+        if (is->audio_buf && volume == SDL_MIX_MAXVOLUME)
             memcpy(stream, (uint8_t *)is->audio_buf + is->audio_buf_index, len1);
         else {
             memset(stream, 0, len1);
             if (is->audio_buf)
-                SDL_MixAudio(stream, (uint8_t *)is->audio_buf + is->audio_buf_index, len1, is->audio_volume);
+                SDL_MixAudioFormat(stream, (uint8_t *)is->audio_buf + is->audio_buf_index, AUDIO_S16SYS, len1, volume);
         }
         len -= len1;
         stream += len1;
