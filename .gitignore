@@ -281,3 +281,6 @@ Makefile.*
 # clangd / 编辑器语言服务
 /compile_commands.json
 /.cache/
+
+# 本地 Agent 工具链（OpenSpec CLI 与技能）
+/.agents/

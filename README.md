@@ -1,4 +1,4 @@
-# playerdemo
+# LumenPlay
 
 
 [![GitHub issues](https://img.shields.io/github/issues/itisyang/playerdemo.svg)](https://github.com/itisyang/playerdemo/issues)
@@ -14,9 +14,9 @@
 https://itisyang.github.io/playerdemo/
 
 ## 简介
-- 使用 FFmpeg 5.1 解码，SDL2 2.26.2 渲染。
+- 使用 FFmpeg 5.1 解码，SDL2 2.26.2 输出音频，Qt `QOpenGLWidget` 显示视频。
 - Windows 开发环境为 Qt 6.8.3 和 MSVC x64。
-- 使用 qmake 管理工程，可在 Qt Creator 中打开 `playerdemo.pro`。
+- 使用 qmake 管理工程，可在 Qt Creator 中打开 `lumenplay.pro`。
 
 ![playerdemo_play](https://cdn.staticaly.com/gh/itisyang/MyImages@master/images/playerdemo_play.png)
 
@@ -48,16 +48,15 @@ https://itisyang.github.io/playerdemo/
 首次构建需将与 `lib/` 中导入库匹配的 FFmpeg 和 SDL2 x64 DLL 放入 `bin/`。
 如需自定义工具链，设置 `QT_ROOT` 指向 Qt 的 MSVC 安装目录，`VCVARS64` 指向 `vcvars64.bat`。
 
-从项目根目录运行以下命令。
+从项目根目录运行本地回归。需要 PowerShell 7、Qt Test 和 PATH 中可生成样本的 `ffmpeg.exe`。
 
 ```powershell
-.\scripts\build.cmd
-.\bin\playerdemo.exe
+pwsh -NoProfile -File .\scripts\test.ps1
+# 加上 -BuildPlayer 同时构建桌面程序，使用打印出的 exe 和样本路径手验
+pwsh -NoProfile -File .\scripts\test.ps1 -BuildPlayer
 ```
 
-脚本在 `build/` 中执行 qmake 和 nmake，再把 Qt 运行库部署到 `bin/`。
-Makefile、`.qmake.stash`、`ui/`、`debug/` 和 `release/` 都在 `build/` 内。
-需要全量重建时可删除 `build/` 后重新运行脚本。使用 Qt Creator 时也可将构建目录设为 `build/`。
+新增构建、样本和报告放在 `E:\Cache`。自动化覆盖控件和实际解码，不代表已验证上屏和声音。环境、验收清单与 OpenSpec / TDD 流程见[开发与回归](DEVELOPMENT.md)。原 `scripts/build.cmd` 仍在仓内 `build/` 构建并部署到 `bin/`，回归不使用该目录的旧程序。
 
 使用 Zed 或 clangd 时，首次构建后以及增删源文件后运行
 `python scripts/gen-compile-commands.py`，更新根目录的 `compile_commands.json`。
@@ -74,7 +73,7 @@ Makefile、`.qmake.stash`、`ui/`、`debug/` 和 `release/` 都在 `build/` 内�
     sudo apt-get install libavcodec-dev
     sudo apt-get install libswscale-dev
     ```
-3. 使用 QtCreator 打开 playerdemo.pro。  
+3. 使用 QtCreator 打开 `lumenplay.pro`。
 4. 编译运行。  
 
 ## Macos平台编译调试
@@ -82,8 +81,8 @@ Makefile、`.qmake.stash`、`ui/`、`debug/` 和 `release/` 都在 `build/` 内�
     ```
     brew install ffmpeg
     ```
-2. 使用 QtCreator 打开 playerdemo.pro。  
-3. 修改 playerdemo.pro 配置 ffmpeg、SDL2 头文件和库目录。
+2. 使用 QtCreator 打开 `lumenplay.pro`。
+3. 修改 lumenplay.pro 配置 ffmpeg、SDL2 头文件和库目录。
     ```
     # 将下面的路径改为自己设备上的路径
     macx {
