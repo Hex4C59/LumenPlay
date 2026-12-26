@@ -1,5 +1,5 @@
 TEMPLATE = app
-TARGET = playerdemo
+TARGET = LumenPlay
 DESTDIR = $$PWD/bin
 QT += core gui widgets opengl openglwidgets
 
@@ -109,4 +109,4 @@ FORMS += src/ui/dialogs/about.ui \
     src/ui/widgets/show.ui \
     src/ui/widgets/title.ui
 
-RESOURCES += src/res/playerdemo.qrc
+RESOURCES += src/res/lumenplay.qrc

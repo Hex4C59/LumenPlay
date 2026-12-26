@@ -8,6 +8,7 @@ int main(int argc, char *argv[])
 {
 //    qDebug() << "123";
     QApplication a(argc, argv);
+    a.setApplicationName(QStringLiteral("LumenPlay"));
     
     //使用第三方字库，用来作为UI图片 ://res/fa-solid-900.ttf
     QFontDatabase::addApplicationFont("://res/fontawesome-webfont.ttf");

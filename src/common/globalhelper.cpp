@@ -3,14 +3,27 @@
 #include <QSettings>
 #include <QCoreApplication>
 #include <QDir>
+#include <QStandardPaths>
 
 #include "globalhelper.h"
-
-const QString PLAYER_CONFIG_BASEDIR = QDir::tempPath();
 
 const QString PLAYER_CONFIG = "player_config.ini";
 
 const QString APP_VERSION = "0.1.0";
+
+static QString GetConfigFilePath(bool createDir)
+{
+    QString configDir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    if (configDir.isEmpty())
+    {
+        configDir = QCoreApplication::applicationDirPath();
+    }
+    if (createDir)
+    {
+        QDir().mkpath(configDir);
+    }
+    return QDir(configDir).filePath(PLAYER_CONFIG);
+}
 
 GlobalHelper::GlobalHelper()
 {
@@ -45,8 +58,7 @@ void GlobalHelper::SetIcon(QPushButton* btn, int iconSize, QChar icon)
 
 void GlobalHelper::SavePlaylist(QStringList& playList)
 {
-    //QString strPlayerConfigFileName = QCoreApplication::applicationDirPath() + QDir::separator() + PLAYER_CONFIG;
-    QString strPlayerConfigFileName = PLAYER_CONFIG_BASEDIR + QDir::separator() + PLAYER_CONFIG;
+    const QString strPlayerConfigFileName = GetConfigFilePath(true);
     QSettings settings(strPlayerConfigFileName, QSettings::IniFormat);
     settings.beginWriteArray("playlist");
     for (int i = 0; i < playList.size(); ++i)
@@ -59,8 +71,7 @@ void GlobalHelper::SavePlaylist(QStringList& playList)
 
 void GlobalHelper::GetPlaylist(QStringList& playList)
 {
-    //QString strPlayerConfigFileName = QCoreApplication::applicationDirPath() + QDir::separator() + PLAYER_CONFIG;
-    QString strPlayerConfigFileName = PLAYER_CONFIG_BASEDIR + QDir::separator() + PLAYER_CONFIG;
+    const QString strPlayerConfigFileName = GetConfigFilePath(false);
     QSettings settings(strPlayerConfigFileName, QSettings::IniFormat);
 
     int size = settings.beginReadArray("playlist");
@@ -74,16 +85,15 @@ void GlobalHelper::GetPlaylist(QStringList& playList)
 
 void GlobalHelper::SavePlayVolume(double& nVolume)
 {
-    QString strPlayerConfigFileName = PLAYER_CONFIG_BASEDIR + QDir::separator() + PLAYER_CONFIG;
+    const QString strPlayerConfigFileName = GetConfigFilePath(true);
     QSettings settings(strPlayerConfigFileName, QSettings::IniFormat);
     settings.setValue("volume/size", nVolume);
 }
 
 void GlobalHelper::GetPlayVolume(double& nVolume)
 {
-    QString strPlayerConfigFileName = PLAYER_CONFIG_BASEDIR + QDir::separator() + PLAYER_CONFIG;
+    const QString strPlayerConfigFileName = GetConfigFilePath(false);
     QSettings settings(strPlayerConfigFileName, QSettings::IniFormat);
-    QString str = settings.value("volume/size").toString();
     nVolume = settings.value("volume/size", nVolume).toDouble();
 }
 

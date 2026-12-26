@@ -10,7 +10,7 @@ set "PATH=%QT_ROOT%\bin;%PATH%"
 
 if not exist "%~dp0..\build\" mkdir "%~dp0..\build" || exit /b 1
 pushd "%~dp0..\build" || exit /b 1
-qmake ..\playerdemo.pro && nmake /nologo release && windeployqt --no-translations --no-compiler-runtime ..\bin\playerdemo.exe
+qmake ..\lumenplay.pro && nmake /nologo release && windeployqt --no-translations --no-compiler-runtime ..\bin\LumenPlay.exe
 set "result=%errorlevel%"
 popd
 exit /b %result%
